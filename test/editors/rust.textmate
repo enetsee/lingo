@@ -257,7 +257,9 @@
         { "include": "#tokens" }
       ]
     },
-    "stmt": { "patterns": [ { "include": "#let" }, { "include": "#expr" } ] },
+    "stmt": {
+      "patterns": [ { "include": "#let" }, { "include": "#expr_stmt" } ]
+    },
     "let": {
       "name": "meta.let.rust",
       "begin": "(?=\\blet\\b)",
@@ -275,29 +277,57 @@
         { "include": "#tokens" }
       ]
     },
-    "match": {
-      "name": "meta.match.rust",
-      "begin": "\\bmatch\\b",
-      "end": "(?<=\\})",
-      "beginCaptures": { "0": { "name": "keyword.control.match.rust" } },
+    "expr_stmt": {
+      "name": "meta.expr.stmt.rust",
+      "begin": "(?=\\bmatch\\b|\\{|!(?!=)|(?!(?:enum|fn|let|match|struct|trait|where)\\b)[A-Z_a-z][0-9A-Z_a-z]*|[0-9]+)",
+      "end": "(?!\\G)(?<=;)",
       "patterns": [
-        { "include": "#match_body" },
-        { "include": "#scrutinee" },
+        { "include": "#expr" },
         { "include": "#trivia" },
         { "include": "#tokens" }
       ]
     },
-    "match_body": {
-      "name": "meta.match.body.rust",
-      "begin": "\\{",
+    "match": {
+      "name": "meta.match.rust",
+      "begin": "\\bmatch\\b",
       "end": "\\}",
-      "beginCaptures": {
-        "0": { "name": "punctuation.section.braces.begin.rust" }
-      },
+      "beginCaptures": { "0": { "name": "keyword.control.match.rust" } },
       "endCaptures": {
-        "0": { "name": "punctuation.section.braces.end.rust" }
+        "0": {
+          "name": "meta.match.body.rust",
+          "patterns": [ { "include": "#tokens" } ]
+        }
       },
       "patterns": [
+        { "include": "#scrutinee" },
+        {
+          "name": "meta.match.body.rust",
+          "begin": "\\{",
+          "end": "(?=\\})",
+          "beginCaptures": {
+            "0": { "name": "punctuation.section.braces.begin.rust" }
+          },
+          "patterns": [
+            { "include": "#match_arm" },
+            { "include": "#trivia" },
+            { "include": "#tokens" }
+          ]
+        },
+        { "include": "#trivia" },
+        { "include": "#tokens" }
+      ]
+    },
+    "match_arm": {
+      "name": "meta.match.arm.rust",
+      "begin": "(?=(?=(?!(?:enum|fn|let|match|struct|trait|where)\\b)[A-Z_a-z][0-9A-Z_a-z]*|[0-9]+))",
+      "end": "(?!\\G)(?=\\}|,)",
+      "patterns": [
+        {
+          "begin": "\\G(?=(?!(?:enum|fn|let|match|struct|trait|where)\\b)[A-Z_a-z][0-9A-Z_a-z]*|[0-9]+)",
+          "end": "=>",
+          "endCaptures": { "0": { "name": "punctuation.separator.rust" } },
+          "patterns": [ { "include": "#trivia" }, { "include": "#tokens" } ]
+        },
         { "include": "#expr" },
         { "include": "#trivia" },
         { "include": "#tokens" }
@@ -562,7 +592,7 @@
         { "name": "keyword.operator.plus.rust", "match": "\\+" },
         { "name": "keyword.operator.minus.rust", "match": "-" },
         { "name": "keyword.operator.star.rust", "match": "\\*" },
-        { "name": "keyword.operator.slash.rust", "match": "/" },
+        { "name": "keyword.operator.slash.rust", "match": "/(?!/)" },
         { "name": "keyword.operator.bang.rust", "match": "!" },
         { "name": "variable.other.rust", "match": "[A-Z_a-z][0-9A-Z_a-z]*" },
         { "name": "constant.numeric.integer.rust", "match": "[0-9]+" }

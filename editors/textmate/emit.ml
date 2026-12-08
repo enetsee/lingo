@@ -294,6 +294,13 @@ let part
        ])
 ;;
 
+(* A token at a child position, with the guard every such position takes. *)
+let at_child (ctx : ctx) (token : Core.Token.def) : string =
+  match Oniguruma.of_token_at_child ctx.facts token with
+  | Ok regex -> regex
+  | Error _ -> Oniguruma.escape (Option.value (Core.Token.text token) ~default:"")
+;;
+
 (* A bracket of a matched pair, as the pair's own entry writes it. *)
 let bracket (token : Core.Token.def) : string =
   match Oniguruma.of_token token with
@@ -322,12 +329,19 @@ let region
       ~(begin_regex : string)
       ~(begin_captures : (int * Scopes.Scope.t) list)
       ~(end_regex : string)
+      ~(end_captures : Yojson.Basic.t option)
+      ~(closer : Yojson.Basic.t list)
+      ~(last : int)
       ~(body_from : int)
       ~(ahead : bool)
       ~(splits : Shape.split list)
   : Yojson.Basic.t
   =
   let pairs = place_pairs ctx (Clash.Body rule.id) in
+  (* [last] is the last child its list holds. A region whose end takes its
+     last child leaves that child out, and [closer] holds the body of a pair
+     it ends on. *)
+  let ending = optional_field "endCaptures" end_captures in
   match splits with
   | [] ->
     (* A [begin] that takes nothing leaves the region where it opened, and
@@ -339,11 +353,15 @@ let region
        @ (match begin_captures with
           | [] -> []
           | indexed -> [ "beginCaptures", captures ctx indexed ])
+       @ ending
        @ [ ( "patterns"
            , `List
                (with_tails
                   ctx
-                  (pairs @ child_patterns ctx rule shape ~from:body_from @ raw)) )
+                  (pairs
+                   @ child_patterns_in ctx rule shape ~lo:body_from ~hi:last
+                   @ closer
+                   @ raw)) )
          ])
   | first :: _ ->
     let parts, rest =
@@ -366,14 +384,13 @@ let region
             ]
           , split.upto + 1 ))
     in
-    let after =
-      child_patterns_in ctx rule shape ~lo:rest ~hi:(Array.length rule.children - 1)
-    in
+    let after = child_patterns_in ctx rule shape ~lo:rest ~hi:last @ closer in
     `Assoc
       (named ctx (Some (wrap_scope ctx rule))
        @ [ "begin", `String ("(?=" ^ begin_regex ^ ")")
          ; "end", `String ("(?!\\G)" ^ end_regex)
          ]
+       @ ending
        @ [ "patterns", `List (with_tails ctx (parts @ pairs @ after @ raw)) ])
 ;;
 
@@ -397,8 +414,55 @@ let entry (ctx : ctx) (rule : Core.Rule.def) : Yojson.Basic.t =
            (whole_match ctx (Scopes.token ctx.scopes open_.id))
        @ optional_field "endCaptures" (whole_match ctx (Scopes.token ctx.scopes close.id))
        @ [ "patterns", `List (with_tails ctx body) ])
-  | Shape.Region { begin_regex; begin_captures; end_regex; body_from; ahead; splits; _ }
-    ->
+  | Shape.Region { begin_regex; begin_captures; finish; body_from; ahead; splits; _ } ->
+    let last = Array.length rule.children - 1 in
+    let end_regex, end_captures, closer =
+      match finish with
+      | Shape.Looks_behind text -> Shape.behind text, None, []
+      | Shape.Takes_token token ->
+        ( at_child ctx token
+        , whole_match
+            ctx
+            (Shape.body_scope ctx.scopes rule shape ~index:last ~token:token.id)
+        , [] )
+      | Shape.Takes_closer { pair; open_; close } ->
+        let pair_shape = Shape.of_rule ctx.facts ctx.scopes pair in
+        let sep =
+          match pair_shape with
+          | Shape.Delimited { sep; _ } -> sep
+          | Shape.Region _ | Shape.Capture _ | Shape.Open _ | Shape.Tailed _ | Shape.Flat
+            -> None
+        in
+        let body =
+          place_pairs ctx (Clash.Body pair.id)
+          @ child_patterns ctx pair pair_shape ~from:pair.body_from
+          @ separator_pattern ctx sep
+          @ ctx.raw pair.id
+        in
+        let contents =
+          `Assoc
+            (named ctx (Some (wrap_scope ctx pair))
+             @ [ "begin", `String (bracket open_)
+               ; "end", `String ("(?=" ^ bracket close ^ ")")
+               ]
+             @ optional_field
+                 "beginCaptures"
+                 (whole_match ctx (Scopes.token ctx.scopes open_.id))
+             @ [ "patterns", `List (with_tails ctx body) ])
+        in
+        (* The closer stands in the pair as well as in the region. It takes
+           the pair's scope, and the token entry gives it its own inside
+           that. *)
+        ( bracket close
+        , Some
+            (`Assoc
+                [ ( "0"
+                  , `Assoc
+                      (named ctx (Some (wrap_scope ctx pair))
+                       @ [ "patterns", `List [ include_key "tokens" ] ]) )
+                ])
+        , [ contents ] )
+    in
     region
       ctx
       rule
@@ -407,6 +471,12 @@ let entry (ctx : ctx) (rule : Core.Rule.def) : Yojson.Basic.t =
       ~begin_regex
       ~begin_captures
       ~end_regex
+      ~end_captures
+      ~closer
+      ~last:
+        (match finish with
+         | Shape.Looks_behind _ -> last
+         | Shape.Takes_token _ | Shape.Takes_closer _ -> last - 1)
       ~body_from
       ~ahead
       ~splits
@@ -430,6 +500,9 @@ let entry (ctx : ctx) (rule : Core.Rule.def) : Yojson.Basic.t =
       ~begin_regex
       ~begin_captures
       ~end_regex
+      ~end_captures:None
+      ~closer:[]
+      ~last:(Array.length rule.children - 1)
       ~body_from
       ~ahead
       ~splits
@@ -953,7 +1026,7 @@ let tokens_entry (ctx : ctx) : Yojson.Basic.t =
     match scope, Core.Token.text token with
     | None, None -> None
     | _ ->
-      (match Oniguruma.of_token token with
+      (match Oniguruma.of_token_in_list ctx.facts token with
        | Error _ -> None
        | Ok regex -> Some (`Assoc (named ctx scope @ [ "match", `String regex ])))
   in

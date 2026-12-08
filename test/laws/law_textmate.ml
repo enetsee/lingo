@@ -1798,8 +1798,9 @@ let () =
    A production that is also an atom: [Pair] is reached after [nest] in
    [Group], and as an atom of the block, where nothing literal leads into
    it. A pair after [nest] would leave the atom's occurrences to the bare
-   pattern. [Pair] may start with a [!], so it opens on no name of its own
-   and stays a list. *)
+   pattern. [Pair] may start with a [!], which is also an operator of the
+   block. So the block's list takes [!] for two things, [Pair] cannot open
+   on it, and [Pair] stays a list. *)
 let () =
   let before = Law.failures () in
   let open Core.Grammar in
@@ -2022,7 +2023,13 @@ let () =
     "a production that is also an atom"
     (generate
        (create
-          ~expr:[ expr_block ~rule_name:"Expr" ~atoms:[ Rule "Pair"; Token "int" ] () ]
+          ~expr:
+            [ expr_block
+                ~rule_name:"Expr"
+                ~atoms:[ Rule "Pair"; Token "int" ]
+                ~infix_ops:[ infix ~token:"bang" ~bp:10 () ]
+                ()
+            ]
           ~tokens:(brackets @ [ kw "nest"; punct ~name:"bang" "!"; word; int ])
           ~roots:[ "File" ]
           [ prod "File" [ child_req "e" (Rule "Expr") ]
@@ -2053,7 +2060,11 @@ let () =
 (* What the witnesses share. [Head], [Cond] and [Last] are three matched pairs
    on one bracket, and [Body] is a pair on another. Each witness is one
    committed production over them, which is a region: it opens on a keyword
-   and ends behind its last child. *)
+   and ends behind its last child.
+
+   Where no cut parts the children, the region's end takes its last child, or
+   the region ends in front of what follows it. Only where neither can be told
+   is the grammar refused. *)
 type cut =
   | Cut of
       { first_end : string (** The [end] of the first part. *)
@@ -2063,6 +2074,8 @@ type cut =
         (** Whether the first part's list scopes a type, and whether the
             outer one does. *)
       }
+  | Takes of string (** Whole, with an [end] that takes the last child: this regex. *)
+  | Ahead (** Whole, ending in front of what follows it. *)
   | Refused of string * (Textmate.Check.problem -> bool)
 
 let () =
@@ -2099,6 +2112,17 @@ let () =
       , prod "Body" [ child_rep "word" (Token "word") ]
         |> with_delimited ~open_tok:"lbrace" ~close_tok:"rbrace" )
     ; "Word", prod "Word" [ child_req "word" (Token "word") ]
+      (* Two regions that end on what [Stmt] ends on, through a child of their
+         own: a brace and [end]. *)
+    ; ( "Clause"
+      , prod "Clause" [ child_req "kw" (Token "then"); child_req "body" (Rule "Body") ] )
+    ; ( "Tail"
+      , prod
+          "Tail"
+          [ child_req "kw" (Token "sep")
+          ; child_req "word" (Token "word")
+          ; child_req "end" (Token "end")
+          ] )
     ]
   in
   let keyword (text : string) : string * symbol =
@@ -2139,31 +2163,44 @@ let () =
   let ties (patterns : Yojson.Basic.t list) : bool =
     List.exists (fun pattern -> field "name" pattern = Some type_name) patterns
   in
+  (* [followed] puts a [Head] behind every [Stmt], so a region that ends in
+     front of what follows it would end at a bracket its own list takes. *)
   let check
         ?(overrides = [])
+        ?(followed = false)
         (what : string)
         (children : (string * symbol) list)
         (expected : cut)
     : unit
     =
     let used (rule : string) : bool =
-      List.exists
-        (fun (_, symbol) ->
-           match symbol with
-           | Rule name -> String.equal name rule
-           | Token _ -> false)
-        children
+      (followed && String.equal rule "Head")
+      || List.exists
+           (fun (_, symbol) ->
+              match symbol with
+              | Rule name ->
+                String.equal name rule || (String.equal name "Clause" && rule = "Body")
+              | Token _ -> false)
+           children
     in
     let rule = prod "Stmt" (List.mapi child_of children) |> with_committed in
+    let file =
+      if followed
+      then
+        [ prod "File" [ child_rep "item" (Rule "Item") ]
+        ; prod "Item" [ child_req "stmt" (Rule "Stmt"); child_req "head" (Rule "Head") ]
+        ]
+      else [ prod "File" [ child_rep "stmt" (Rule "Stmt") ] ]
+    in
     let grammar =
       create
         ~tokens
         ~roots:[ "File" ]
-        (prod "File" [ child_rep "stmt" (Rule "Stmt") ]
-         :: rule
-         :: List.filter_map
-              (fun (name, pair) -> if used name then Some pair else None)
-              pairs)
+        (file
+         @ (rule
+            :: List.filter_map
+                 (fun (name, pair) -> if used name then Some pair else None)
+                 pairs))
     in
     let scopes =
       match Scopes.of_facts (facts_of grammar) ~overrides with
@@ -2179,12 +2216,36 @@ let () =
           "(r) %s: refused, and for %s"
           what
           (String.concat ", " (List.map Textmate.Check.problem_to_string problems))
-    | Error problems, Cut _ ->
+    | Error problems, (Cut _ | Takes _ | Ahead) ->
       Law.fail
         "(r) %s: refused for %s"
         what
         (String.concat ", " (List.map Textmate.Check.problem_to_string problems))
     | Ok _, Refused (why, _) -> Law.fail "(r) %s: accepted, and %s" what why
+    | Ok text, (Takes _ | Ahead) ->
+      let entry =
+        match field "repository" (Yojson.Basic.from_string text) with
+        | Some repository -> Option.value (field "stmt" repository) ~default:`Null
+        | None -> `Null
+      in
+      let ends = text_of "end" entry in
+      let starts (prefix : string) : bool =
+        String.length ends > String.length prefix
+        && String.equal (String.sub ends 0 (String.length prefix)) prefix
+      in
+      let ahead = starts "(?=" || starts {|(?!\G)(?=|} in
+      (match expected with
+       | Takes wanted ->
+         if not (String.equal ends wanted)
+         then Law.fail "(r) %s: the region ends on %S and not %S" what ends wanted
+       | Ahead ->
+         if not ahead
+         then
+           Law.fail
+             "(r) %s: the region ends on %S, which looks at nothing ahead"
+             what
+             ends
+       | Cut _ | Refused _ -> ())
     | Ok text, Cut { first_end; first; rest; named } ->
       let entry =
         match field "repository" (Yojson.Basic.from_string text) with
@@ -2322,7 +2383,25 @@ let () =
   check
     "two of one pair with nothing between"
     [ keyword "go"; pair "one" "Head"; pair "two" "Head" ]
+    Ahead;
+  (* Followed by a bracket the region's own list takes, it cannot end in front
+     of that either. *)
+  check
+    ~followed:true
+    "two of one pair with nothing between, and a bracket behind"
+    [ keyword "go"; pair "one" "Head"; pair "two" "Head" ]
     (refused closes_early);
+  (* An earlier child ends on the brace through a rule of its own. The end
+     takes the last pair's closer, and the clause's brace ends nothing. *)
+  check
+    "a clause that ends on the region's brace"
+    [ keyword "go"; pair "clause" "Clause"; pair "body" "Body" ]
+    (Takes {|\}|});
+  (* The same, with a literal last. *)
+  check
+    "a region that ends on the region's literal"
+    [ keyword "go"; pair "tail" "Tail"; keyword "end" ]
+    (Takes {|\bend\b|});
   (* Behind a pair: the first part must have nothing to tell apart itself,
      and neither must what follows. Three pairs on one bracket take two
      cuts. *)
@@ -2346,7 +2425,7 @@ let () =
     ; "name?", Token "word"
     ; pair "last" "Body"
     ]
-    (refused closes_early);
+    Ahead;
   (* A name that is always there carries the cut itself: the first part ends
      by taking it. *)
   check
@@ -2374,13 +2453,13 @@ let () =
     ; keyword "sep"
     ; pair "last" "Body"
     ]
-    (refused closes_early);
+    Ahead;
   (* At a literal: one the region's own end looks behind for would end the
      region with the first part. *)
   check
     "a literal the region ends behind"
     [ keyword "go"; pair "body" "Body"; keyword "end"; pair "more" "Body"; keyword "end" ]
-    (refused closes_early);
+    Ahead;
   (* At a literal: the first part must have nothing to tell apart itself. *)
   check
     "two pairs on one bracket in front of a literal"
@@ -3103,8 +3182,8 @@ let () =
        ; group
        ])
     ("[#group /" ^ name ^ "/]");
-  (* -- a rule opens on what it starts with where every such token is a
-        literal --
+  (* -- a rule that starts with no token of its own opens on a lookahead for
+        the tokens it may start with --
 
      [Head] starts with a pair and ends on an arrow. *)
   let head : production =
@@ -3133,6 +3212,66 @@ let () =
         ]
         @ pairs))
     {|(?=(?=\())..(?!\G)(?<=\))[<\G(?=\()..(?!\G)(?<==>)[#head]> #group]|};
+  (* A name among those tokens is looked for with its keyword guard, as it
+     is where a child takes it. *)
+  reads
+    "a rule that may start with a pair or a name"
+    "head"
+    (assign
+       [ child_req "head" (Rule "Head"); child_req "body" (Rule "Body") ]
+       [ prod "Head" [ child_req "lhs" (Rule "Lhs"); child_req "arrow" (Token "arrow") ]
+       ; either "Lhs" [ "Tuple"; "Lead" ]
+       ; lead
+       ; tuple
+       ; body
+       ])
+    (Printf.sprintf {|(?=\(|%s)..(?!\G)(?<==>)[#lhs]|} name);
+  (* A first child that may be absent adds the tokens of the next child. *)
+  reads
+    "a rule whose first child may be absent"
+    "head"
+    (assign
+       [ child_req "head" (Rule "Head"); child_req "body" (Rule "Body") ]
+       [ prod
+           "Head"
+           [ child_opt "bang" (Token "bang")
+           ; child_req "tuple" (Rule "Tuple")
+           ; child_req "arrow" (Token "arrow")
+           ]
+       ; tuple
+       ; body
+       ])
+    {|(?=\(|!)..(?!\G)(?<==>)[#tuple]|};
+  (* [Call] holds two pairs on one bracket with a name between them, and may
+     start with either the first pair or the name. It opens on a lookahead
+     for both and is cut at the name, so its brackets are read in two lists.
+     Left a list, it would be spliced into [Stmt]'s, where no cut falls
+     between the two. *)
+  let what = "a name between two pairs on one bracket, in a rule a list holds" in
+  let entries =
+    repository
+      what
+      (assign
+         [ child_req "head" (Token "word"); child_opt "tail" (Rule "Call") ]
+         [ prod
+             "Call"
+             [ child_opt "receiver" (Rule "Tuple")
+             ; child_req "name" (Token "word")
+             ; child_req "args" (Rule "Group")
+             ]
+         ; tuple
+         ; group
+         ])
+  in
+  expect
+    what
+    (entry what "call" entries)
+    (Printf.sprintf
+       {|(?=(?=\(|%s))..(?!\G)(?<=\))[<\G(?=\(|%s)..%s[#tuple /%s/]> #group]|}
+       name
+       name
+       name
+       name);
   (* Something else in the list opens on the same bracket, with nothing
      between the two to cut at. [Head] cannot be a region, so its pair stands
      beside the other, and the grammar is refused. *)
@@ -3141,11 +3280,12 @@ let () =
     (assign
        [ child_req "right" (Rule "Right"); child_req "head" (Rule "Head") ]
        ([ head; right ] @ pairs));
-  (* -- the tail of a list element is a region --
+  (* -- a list element is a region that ends in front of what follows it --
 
-     [Arm] may start with a name, so it opens on nothing. It is an element of
-     a separated list in a pair, so what follows its arrow ends in front of
-     the separator or the closer. *)
+     [Arm] starts with a pair or a name, so it opens on a lookahead for them.
+     It is an element of a separated list in a pair, so it ends in front of
+     the separator or the closer. Its arrow cuts it, and its two sides read
+     their brackets in two lists. *)
   let wide_left : production =
     prod
       "Left"
@@ -3162,11 +3302,17 @@ let () =
     |> with_delimited_sep ~open_tok:"lbrack" ~close_tok:"rbrack" ~sep:"semi"
   in
   let one_right : child list = [ child_req "right" (Rule "Right") ] in
-  let tail = {|[#left <=>..(?=;|\])[#right]>]|} in
-  (* An element with no tail keeps both sides in the list of arms. Where the
-     two sides reach different pairs on one bracket, that list cannot tell
-     them apart and the grammar is refused. *)
-  let whole = "[#left #right]" in
+  let looks = {|\(|\{||} ^ name in
+  let element ?(looks = looks) (until : string) : string =
+    Printf.sprintf
+      {|(?=(?=%s))..(?!\G)(?=%s)[<\G(?=%s)..=>[#left]> #right]|}
+      looks
+      until
+      looks
+  in
+  let tail = element {|\]|;|} in
+  (* An element whose two sides reach the same pairs has nothing to cut. *)
+  let whole = Printf.sprintf {|(?=%s)..(?!\G)(?=\]|;)[#left #right]|} looks in
   reads
     "an element of a separated list in a pair"
     "arm"
@@ -3184,8 +3330,8 @@ let () =
      ]
      @ pairs)
     refused;
-  (* With one list that has no separator, an element there is followed by the
-     next one and by nothing the tail could look ahead for. *)
+  (* With one list that has no separator, an element there may be followed
+     by the next one, which its second side also opens on. *)
   reads
     "an element of two lists, one with no separator"
     "arm"
@@ -3212,7 +3358,7 @@ let () =
      ; right
      ]
      @ pairs)
-    refused;
+    (element {|\bgo\b|\[|\]|;|});
   reads
     "an element of two lists with two separators"
     "arm"
@@ -3226,20 +3372,26 @@ let () =
      ; right
      ]
      @ pairs)
-    refused;
-  refuses
-    ~roots:[ "File"; "Arm" ]
+    (element {|\)|\]|;|,|});
+  expect
     "an element that is a root as well"
-    ([ file "Arms"; arms; arm one_right; wide_left; right ] @ pairs);
+    (entry
+       "an element that is a root as well"
+       "arm"
+       (repository
+          ~roots:[ "File"; "Arm" ]
+          "an element that is a root as well"
+          ([ file "Arms"; arms; arm one_right; wide_left; right ] @ pairs)))
+    tail;
   reads
     "an element whose two sides reach the same pairs"
     "arm"
     ([ file "Arms"; arms; arm one_right; wide_left; either "Right" [ "Tuple"; "Set" ] ]
      @ pairs)
     whole;
-  (* The tail is a list of its own. A rule in front of the arrow that opens
-     on a name is alone on that name, whatever the tail takes. One in the
-     tail, beside a loose name, is not. *)
+  (* Each side is a list of its own. A rule in front of the arrow that opens
+     on a name is alone on that name, whatever the other side takes. So is
+     one behind it, beside a loose name, once [Right] is cut behind it. *)
   let what = "an element with a name in front of its arrow and names behind it" in
   let entries =
     repository
@@ -3259,11 +3411,19 @@ let () =
        ]
        @ pairs)
   in
-  expect what (entry what "arm" entries) tail;
+  expect what (entry what "arm" entries) (element ~looks:({|\(||} ^ name) {|\]|;|});
   expect what (entry what "front" entries) (name ^ {|..(?<=\})[#set]|});
-  expect what (entry what "back" entries) ("[#body /" ^ name ^ "/]");
-  (* A token after the arrow may be tied to it, and the tail's own opening
-     would take the arrow first. *)
+  expect what (entry what "back" entries) (name ^ {|..(?<=\})[#body]|});
+  expect
+    what
+    (entry what "right" entries)
+    (Printf.sprintf
+       {|(?=(?=\(|%s))..(?!\G)(?=\]|;)[<\G(?=\(|%s)..(?!\G)(?<=\})[#group #back]> /%s/]|}
+       name
+       name
+       name);
+  (* A token after the arrow may be tied to it, so the arrow is no cut, and
+     the element's one list reaches both pairs. *)
   reads
     "an element whose tail leads with a token"
     "arm"
@@ -3275,30 +3435,47 @@ let () =
      ]
      @ pairs)
     refused;
-  (* The separator stands loose in the tail, which would end there. *)
-  let loose (token : string) : production =
-    prod
-      "Right"
-      [ child_opt "bang" (Token "bang")
-      ; child_req "one" (Rule "Group")
-      ; child_req "loose" (Token token)
-      ; child_req "two" (Rule "Body")
-      ]
+  (* The separator stands in an element with no fixed end, where it may be
+     absent and so is no cut. The region would end there. *)
+  let loose (token : string) : child list =
+    [ child_req "one" (Rule "Group")
+    ; child_opt "loose" (Token token)
+    ; child_req "two" (Token "word")
+    ]
   in
   reads
-    "an element with the separator loose in its tail"
+    "an element with the separator loose in it"
     "arm"
-    ([ file "Arms"; arms; arm one_right; wide_left; loose "semi" ] @ pairs)
+    ([ file "Arms"; arms; arm (loose "semi"); wide_left ] @ pairs)
     refused;
   reads
-    "an element with the closer loose in its tail"
+    "an element with the closer loose in it"
     "arm"
-    ([ file "Arms"; arms; arm one_right; wide_left; loose "rbrack" ] @ pairs)
+    ([ file "Arms"; arms; arm (loose "rbrack"); wide_left ] @ pairs)
     refused;
-  (* The separator inside a pair the tail reaches is taken there, and ends
+  (* An element that ends on a fixed text ends behind it, and a separator
+     inside it ends nothing. *)
+  reads
+    "an element that holds the separator"
+    "arm"
+    ([ file "Arms"
+     ; arms
+     ; arm
+         [ child_req "one" (Rule "Group")
+         ; child_req "loose" (Token "semi")
+         ; child_req "two" (Rule "Body")
+         ]
+     ; wide_left
+     ]
+     @ pairs)
+    (Printf.sprintf
+       {|(?=(?=%s))..(?!\G)(?<=\})[<\G(?=%s)..=>[#left]> #group #body]|}
+       looks
+       looks);
+  (* The separator inside a pair the element reaches is taken there, and ends
      nothing. *)
   reads
-    "an element with the separator inside a pair of its tail"
+    "an element with the separator inside a pair it reaches"
     "arm"
     [ file "Arms"
     ; arms
@@ -3399,6 +3576,147 @@ let () =
   ignore holds;
   if Law.failures () = before
   then Law.pass "(s) each token of a list has one thing that opens on it"
+;;
+
+(* -- (t) an operand ends in front of its expression's operators ------------ *)
+
+(* An atom that opens on a keyword and ends on names is a region that ends in
+   front of what may follow it. The parser leaves it at an operator of the
+   expression it stands in, so the region ends there too. An atom that ends
+   in that same expression is left alone: the expression inside it takes the
+   operator first. *)
+let () =
+  let before = Law.failures () in
+  let open Core.Grammar in
+  let tokens =
+    [ kw "up"
+    ; kw "neg"
+    ; punct ~name:"comma" ","
+    ; punct ~name:"semi" ";"
+    ; punct ~name:"colon" ":"
+    ; pat "word" Redfa.Regex.(plus (range_char ~lo:'a' ~hi:'z'))
+    ; pat ~trivia:Reformat "ws" Redfa.Regex.(plus (singleton_char ' '))
+    ]
+  in
+  let grammar =
+    create
+      ~expr:
+        [ expr_block
+            ~rule_name:"Expr"
+            ~atoms:[ Rule "Up"; Rule "Neg"; Token "word" ]
+            ~infix_ops:[ infix ~token:"comma" ~bp:10 () ]
+            ()
+        ]
+      ~tokens
+      ~roots:[ "File" ]
+      [ prod "File" [ child_rep "stmt" (Rule "Stmt") ]
+      ; prod "Stmt" [ child_req "e" (Rule "Expr"); child_req "semi" (Token "semi") ]
+      ; prod
+          "Up"
+          [ child_req "kw" (Token "up")
+          ; child_req "colon" (Token "colon")
+          ; child_rep "names" (Token "word")
+          ]
+      ; prod "Neg" [ child_req "kw" (Token "neg"); child_req "e" (Rule "Expr") ]
+      ]
+  in
+  let scopes =
+    match Scopes.of_facts (facts_of grammar) ~overrides:[] with
+    | Ok scopes -> scopes
+    | Error findings ->
+      failwith (String.concat ", " (List.map Scopes.finding_to_string findings))
+  in
+  (match Textmate.generate scopes ~language:"witness" () with
+   | Error problems ->
+     Law.fail
+       "(t) refused for %s"
+       (String.concat ", " (List.map Textmate.Check.problem_to_string problems))
+   | Ok text ->
+     let ends (key : string) : string =
+       match field "repository" (Yojson.Basic.from_string text) with
+       | Some repository ->
+         (match Option.bind (field key repository) (field "end") with
+          | Some (`String ends) -> ends
+          | _ -> "")
+       | None -> ""
+     in
+     let expect (key : string) (wanted : string) : unit =
+       if not (String.equal (ends key) wanted)
+       then Law.fail "(t) %s: ends on %S and not %S" key (ends key) wanted
+     in
+     expect "up" "(?=;|,)";
+     expect "neg" "(?=;)");
+  if Law.failures () = before
+  then Law.pass "(t) an operand ends in front of its expression's operators"
+;;
+
+(* -- (u) a token's regex takes what the lexer gives it --------------------- *)
+
+(* The lexer takes the longest match, and the first token declared where two
+   are as long. Each regex here is checked whole.
+
+   [.] is kept off the front of a member name. A number is kept off the front
+   of a date, which is longer wherever it matches. [word] is declared first,
+   so it takes [-5], and a number takes only what starts with a digit. Each
+   of [word]'s matches is followed by a lookahead for what would carry it
+   on. *)
+let () =
+  let before = Law.failures () in
+  let open Core.Grammar in
+  let digit = Redfa.Regex.range_char ~lo:'0' ~hi:'9' in
+  let grammar =
+    create
+      ~tokens:
+        [ punct ~name:"dot" "."
+        ; pat
+            "member"
+            Redfa.Regex.(seq (singleton_char '.') (plus (range_char ~lo:'a' ~hi:'z')))
+        ; pat "date" Redfa.Regex.(seqs [ digit; digit; singleton_char '-'; digit ])
+        ; pat
+            "word"
+            Redfa.Regex.(
+              seq
+                (one_of_char ~ranges:[ 'a', 'z' ] ~singles:[ '-' ] ())
+                (star (one_of_char ~ranges:[ 'a', 'z'; '0', '9' ] ~singles:[ '-' ] ())))
+        ; pat "number" Redfa.Regex.(seq (opt (singleton_char '-')) (plus digit))
+        ; pat ~trivia:Reformat "ws" Redfa.Regex.(plus (singleton_char ' '))
+        ]
+      ~roots:[ "File" ]
+      [ prod "File" [ child_rep "item" (Rule "Item") ]
+      ; prod
+          "Item"
+          [ child_alt
+              ~modifier:Exactly_one
+              "one"
+              [ Token "dot"; Token "member"; Token "date"; Token "word"; Token "number" ]
+          ]
+      ]
+  in
+  let facts = facts_of grammar in
+  let expect (name : string) (wanted : string) : unit =
+    match
+      List.find_opt
+        (fun (token : Core.Token.def) ->
+           String.equal (Core.Grammar.Name.Token.to_string token.name) name)
+        (Array.to_list facts.tokens)
+    with
+    | None -> Law.fail "(u) no token %s" name
+    | Some token ->
+      (match Textmate.Oniguruma.of_token_in_list facts token with
+       | Error reason -> Law.fail "(u) %s has no regex: %s" name reason
+       | Ok regex ->
+         if not (String.equal regex wanted)
+         then Law.fail "(u) %s is %S and not %S" name regex wanted)
+  in
+  expect "dot" {|\.(?![a-z])|};
+  expect "member" {|\.[a-z]+|};
+  expect "date" {|[0-9][0-9]-[0-9]|};
+  expect
+    "word"
+    {|(?:(?:-|-[0-9][0-9]*|(?:[a-z]|-[\-a-z]|-[0-9][0-9]*[\-a-z])[\-0-9a-z]*)(?![\-0-9a-z]))|};
+  expect "number" {|(?![0-9][0-9]-[0-9])(?:(?:[0-9][0-9]*)(?![0-9]))|};
+  if Law.failures () = before
+  then Law.pass "(u) a token's regex takes what the lexer gives it"
 ;;
 
 let () = Law.summarise "law_textmate"

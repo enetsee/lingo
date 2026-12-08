@@ -21,11 +21,24 @@ val escape : string -> string
 (** The regex for a token, or the reason it has none. *)
 val of_token : Core.Token.def -> (string, string) result
 
-(** [of_token], with a guard against the token claiming text the lexer
-    gives to another. A literal is kept off the first characters of a longer
-    literal. A pattern is kept off every keyword it matches, where the
-    keyword has a word shape. Use it wherever the pattern is emitted ahead of
-    the grammar-wide token list, which is every per-child position. *)
+(** [of_token], kept to the text the lexer gives the token wherever a pattern
+    could take more: a number off the front of a date, [.] off the front of
+    a member name such as [.equal]. A literal is not kept off a longer
+    literal, nor a pattern off a keyword. The grammar-wide token list tries
+    literals first and the longest first, which does that.
+
+    A rival that always takes more than the token where it matches at all is
+    looked for in front of the token. Where a rival can also take less, the
+    pattern is written out from the lexer's automaton, one alternative for
+    each way a match can end. The error is a regex with no Oniguruma
+    form. *)
+val of_token_in_list : Core.Facts.t -> Core.Token.def -> (string, string) result
+
+(** [of_token_in_list], with a guard against the rest. A literal is kept off
+    the first characters of a longer literal. A pattern is kept off every
+    keyword it matches, where the keyword has a word shape. Use it wherever
+    the pattern is emitted ahead of the grammar-wide token list, which is
+    every per-child position. *)
 val of_token_at_child : Core.Facts.t -> Core.Token.def -> (string, string) result
 
 (** Rewrites a bare [(] into [(?:], leaving [(?...], an escaped [\\(] and a

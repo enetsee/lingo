@@ -25,11 +25,16 @@
       ]
     },
     "item": {
+      "name": "meta.item.comments",
+      "begin": "(?=\\[|[a-z]+|[0-9]+(?:\\.[0-9]+)?)",
+      "end": "(?!\\G)(?=\\]|,)",
       "patterns": [
         { "match": "[a-z]+" },
         { "match": "[0-9]+(?:\\.[0-9]+)?" },
         { "include": "#list" },
-        { "include": "#field" }
+        { "include": "#field" },
+        { "include": "#trivia" },
+        { "include": "#tokens" }
       ]
     },
     "field": {

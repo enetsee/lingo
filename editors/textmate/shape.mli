@@ -91,21 +91,30 @@
     - A region ends behind the one text every production its last child may
       hold ends on. An [if] whose last child is a block or another [if] ends
       behind a brace.
+    - Where the lookbehind would also fire behind a child that ends on the
+      same text, the end takes the last child instead, a literal or a matched
+      pair. [def f() requires \{ p \} \{ body \}] ends on its last brace. That
+      is {!type-finish}.
     - A rule with no such text ends in front of the first token that may
       follow it. [val pattern = value] is a region that ends in front of the
       next statement's separator. That is {!t.Open}. It is exact where the
-      rule's own list takes none of those tokens.
+      rule's own list takes none of those tokens. An operand counts the
+      operators of its expression among them, unless it always ends in that
+      same expression: [X : T, Y : U] ends the first condition at the
+      comma.
     - A rule opens on the name it starts with, or on a lookahead for the
-      tokens it starts with where every one is a literal. A constructor
+      tokens it starts with where every one is a token. A constructor
       pattern opens on its name, and a lambda's head on the bracket of its
       parameters. Either is exact where nothing else in any list that holds
-      the rule takes the same token.
+      the rule takes the same token. A rule that opens on a lookahead is
+      cut like any other region, so a name it holds between two brackets
+      parts them: [<A>.member<B>(x)].
     - A region is cut wherever two takers of one token stand on two sides of
       a child that can carry a cut: a literal, a name, a matched pair, or a
       rule that ends on a fixed text. It is cut as often as that holds.
     - A rule that is a region is no forwarder.
-    - An element of a separated list in a matched pair, which opens on
-      nothing, has its tail in a region of its own. That is {!t.Tailed}.
+    - An element of a separated list in a matched pair that is no region
+      has its tail in a region of its own. That is {!t.Tailed}.
 
     Which rules end in front of what follows them, and which open on a name
     or a lookahead, depends on what the lists around them take, and that
@@ -146,6 +155,26 @@ type split =
   ; close : close
   }
 
+(** How a region ends.
+
+    A lookbehind for its closing text is the usual end. It ends the region
+    wherever the region's list comes back to a place just behind that text,
+    and that includes the place behind an inner region that ends on the same
+    text: [def f() requires \{ p \} \{ body \}] would end behind the first
+    brace. Where it would, and the region's last child is a literal or a
+    matched pair, the end takes that child's last token instead. A token an
+    inner region took is gone by then. *)
+type finish =
+  | Looks_behind of string (** A lookbehind for this text. *)
+  | Takes_token of Core.Token.def (** The last child, a literal, which the end takes. *)
+  | Takes_closer of
+      { pair : Core.Rule.def
+      ; open_ : Core.Token.def
+      ; close : Core.Token.def
+      }
+  (** The last child, a matched pair. Its body is a region of its own that
+        ends in front of [close], and the end takes [close]. *)
+
 type t =
   | Delimited of
       { open_ : Core.Token.def
@@ -155,7 +184,7 @@ type t =
   | Region of
       { begin_regex : string
       ; begin_captures : (int * Scopes.Scope.t) list
-      ; end_regex : string
+      ; finish : finish
       ; body_from : int (** Children the [begin] regex already took. *)
       ; use_identity : bool
         (** [false] where the rule names itself by a child the [begin] could

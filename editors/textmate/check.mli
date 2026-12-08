@@ -67,7 +67,10 @@ type problem =
 
         A grammar avoids it by reading the first of the two through a rule
         that cannot start with the token, by giving it brackets of its own,
-        or by a literal between them, which the region is cut at. See
+        or by a token between them, which the region is cut at. That token
+        has to be a child of [within] itself. A rule that [within] holds and
+        that is no region is spliced into [within]'s list, and no cut falls
+        inside it. See
         {!Shape.val-undecided}. *)
   | Shared_postfix_lead of
       { block : Core.Grammar.Name.Rule.t

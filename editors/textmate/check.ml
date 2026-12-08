@@ -85,15 +85,24 @@ let problem_to_string (problem : problem) : string =
     let token = Core.Grammar.Name.Token.to_string token in
     (match second with
      | Some second ->
+       let between =
+         match within with
+         | Some within ->
+           Printf.sprintf
+             ", or put a token between the two as a child of %S itself"
+             (Core.Grammar.Name.Rule.to_string within)
+         | None -> ""
+       in
        Printf.sprintf
          "the list of %s takes %S for both %S and %S, and nothing in the text says \
           which; read the first through a rule that cannot start with %S, give it \
-          brackets of its own, or put a literal between the two"
+          brackets of its own%s"
          where
          token
          (rule first)
          (rule second)
          token
+         between
      | None ->
        Printf.sprintf
          "the list of %s takes %S for %S and also as a token of its own; give %S a token \
@@ -321,7 +330,7 @@ let is_emitted (rule : Core.Rule.def) : bool =
 let check_oniguruma (facts : Core.Facts.t) : problem list =
   Array.to_list Core.Facts.(facts.tokens)
   |> List.filter_map ~f:(fun (token : Core.Token.def) ->
-    match Oniguruma.of_token token with
+    match Oniguruma.of_token_at_child facts token with
     | Ok _ -> None
     | Error reason -> Some (No_oniguruma { token = token.name; reason }))
 ;;

@@ -353,17 +353,35 @@
         { "include": "#val_def" },
         { "include": "#var_def" },
         { "include": "#def" },
-        { "include": "#expr" }
+        { "include": "#expr_stmt" }
+      ]
+    },
+    "expr_stmt": {
+      "name": "meta.expr.stmt.effekt",
+      "begin": "(?=\\bif\\b|\\bwhile\\b|\\btry\\b|\\bmatch\\b|\\bdo\\b|\\breturn\\b|\\bbox\\b|\\bunbox\\b|\\bfn\\b|\\bresume\\b|\\btrue\\b|\\bfalse\\b|\\{|\\(|<\\{|-(?!>)|!(?!=)|(?!(?:and|at|box|case|def|do|effect|else|false|fn|if|import|interface|match|module|namespace|record|resume|return|true|try|type|unbox|val|var|while|with)\\b)[A-Z_a-z][0-9A-Z_a-z]*|[0-9]+|\"(?:[^\"\\\\]|\\\\[\\s\\S])*\")",
+      "end": "(?!\\G)(?<=;)",
+      "patterns": [
+        { "include": "#expr" },
+        { "include": "#trivia" },
+        { "include": "#tokens" }
       ]
     },
     "if": {
       "name": "meta.if.effekt",
-      "begin": "\\bif\\b",
-      "end": "(?=\\bdef\\b|\\bcase\\b|\\}(?!>)|\\)|,|;|=>)",
-      "beginCaptures": { "0": { "name": "keyword.control.if.effekt" } },
+      "begin": "(?=\\bif\\b)",
+      "end": "(?!\\G)(?=\\bdef\\b|\\bcase\\b|\\}(?!>)|\\)|,|;|=>|\\band\\b|\\{|\\(|\\[|\\.|==|!=|<(?!=|\\{)|>(?!=)|<=|>=|\\+|-(?!>)|\\*|/(?!/|\\*(?:[^*]|\\*\\**[^*/])*\\*\\**/))",
       "patterns": [
-        { "include": "#paren" },
-        { "include": "#block" },
+        {
+          "begin": "\\G\\bif\\b",
+          "end": "(?<=\\})",
+          "beginCaptures": { "0": { "name": "keyword.control.if.effekt" } },
+          "patterns": [
+            { "include": "#paren" },
+            { "include": "#block" },
+            { "include": "#trivia" },
+            { "include": "#tokens" }
+          ]
+        },
         { "include": "#else" },
         { "include": "#trivia" },
         { "include": "#tokens" }
@@ -372,7 +390,7 @@
     "else": {
       "name": "meta.else.effekt",
       "begin": "\\belse\\b",
-      "end": "(?=\\bdef\\b|\\bcase\\b|\\}(?!>)|\\)|,|;|=>)",
+      "end": "(?=\\bdef\\b|\\bcase\\b|\\}(?!>)|\\)|,|;|=>|\\band\\b|\\(|\\[|\\.|==|!=|<(?!=|\\{)|>(?!=)|<=|>=|\\+|-(?!>)|\\*|/(?!/|\\*(?:[^*]|\\*\\**[^*/])*\\*\\**/))",
       "beginCaptures": { "0": { "name": "keyword.control.else.effekt" } },
       "patterns": [
         { "include": "#block" },
@@ -514,11 +532,19 @@
     },
     "try": {
       "name": "meta.try.effekt",
-      "begin": "\\btry\\b",
-      "end": "(?=\\bdef\\b|\\bcase\\b|\\}(?!>)|\\)|,|;|=>)",
-      "beginCaptures": { "0": { "name": "keyword.control.try.effekt" } },
+      "begin": "(?=\\btry\\b)",
+      "end": "(?!\\G)(?=\\bdef\\b|\\bcase\\b|\\}(?!>)|\\)|,|;|=>|\\band\\b|\\{|\\(|\\[|\\.|==|!=|<(?!=|\\{)|>(?!=)|<=|>=|\\+|-(?!>)|\\*|/(?!/|\\*(?:[^*]|\\*\\**[^*/])*\\*\\**/))",
       "patterns": [
-        { "include": "#block" },
+        {
+          "begin": "\\G\\btry\\b",
+          "end": "(?<=\\})",
+          "beginCaptures": { "0": { "name": "keyword.control.try.effekt" } },
+          "patterns": [
+            { "include": "#block" },
+            { "include": "#trivia" },
+            { "include": "#tokens" }
+          ]
+        },
         { "include": "#handler" },
         { "include": "#trivia" },
         { "include": "#tokens" }
@@ -650,7 +676,16 @@
         { "include": "#tokens" }
       ]
     },
-    "pattern": { "patterns": [ { "include": "#pattern_args" } ] },
+    "pattern": {
+      "name": "meta.pattern.effekt",
+      "begin": "(?=(?!(?:and|at|box|case|def|do|effect|else|false|fn|if|import|interface|match|module|namespace|record|resume|return|true|try|type|unbox|val|var|while|with)\\b)[A-Z_a-z][0-9A-Z_a-z]*|[0-9]+|\"(?:[^\"\\\\]|\\\\[\\s\\S])*\")",
+      "end": "(?!\\G)(?=\\band\\b|\\)|,|=>|\\|)",
+      "patterns": [
+        { "include": "#pattern_args" },
+        { "include": "#trivia" },
+        { "include": "#tokens" }
+      ]
+    },
     "pattern_args": {
       "name": "meta.pattern.args.effekt",
       "begin": "\\(",
@@ -908,7 +943,10 @@
         { "name": "keyword.operator.plus.effekt", "match": "\\+" },
         { "name": "keyword.operator.minus.effekt", "match": "-" },
         { "name": "keyword.operator.star.effekt", "match": "\\*" },
-        { "name": "keyword.operator.slash.effekt", "match": "/" },
+        {
+          "name": "keyword.operator.slash.effekt",
+          "match": "/(?!/|\\*(?:[^*]|\\*\\**[^*/])*\\*\\**/)"
+        },
         { "name": "punctuation.separator.effekt", "match": "\\|" },
         { "name": "keyword.operator.bang.effekt", "match": "!" },
         {

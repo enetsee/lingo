@@ -165,11 +165,12 @@
     },
     "plain_param": {
       "name": "meta.plain.param.ml",
-      "begin": "(?=\\()",
-      "end": "(?!\\G)(?<=\\))",
+      "begin": "(?=\\((?!\\*[^\\n*]*\\*(?:\\*|[^\\n)*][^\\n*]*\\*)*\\)))",
+      "end": "(?!\\G)\\)",
+      "endCaptures": { "0": { "name": "punctuation.separator.ml" } },
       "patterns": [
         {
-          "begin": "\\G\\(",
+          "begin": "\\G\\((?!\\*[^\\n*]*\\*(?:\\*|[^\\n)*][^\\n*]*\\*)*\\))",
           "end": "(?!(?:data|else|if|import|let|then|type|val)\\b)[A-Z_a-z][0-9A-Z_a-z]*",
           "endCaptures": { "0": { "name": "variable.parameter.ml" } },
           "beginCaptures": { "0": { "name": "punctuation.separator.ml" } },
@@ -212,6 +213,16 @@
       ]
     },
     "if": { "patterns": [] },
+    "stmt": {
+      "name": "meta.stmt.ml",
+      "begin": "(?=\\bif\\b|\\[|!|(?!(?:data|else|if|import|let|then|type|val)\\b)[A-Z_a-z][0-9A-Z_a-z]*|[0-9]+)",
+      "end": "(?!\\G)(?<=;)",
+      "patterns": [
+        { "include": "#expr" },
+        { "include": "#trivia" },
+        { "include": "#tokens" }
+      ]
+    },
     "label": {
       "name": "meta.label.ml",
       "match": "(~)(?>(?:[\\t\\n\\r ]+)|(?:\\(\\*(?:(?!\\*\\))[^\\n])*\\*\\)))*([A-Z_a-z][0-9A-Z_a-z]*)(?>(?:[\\t\\n\\r ]+)|(?:\\(\\*(?:(?!\\*\\))[^\\n])*\\*\\)))*(:)",
@@ -222,7 +233,15 @@
       }
     },
     "arg": {
-      "patterns": [ { "include": "#label" }, { "include": "#expr" } ]
+      "name": "meta.arg.ml",
+      "begin": "(?=\\bif\\b|\\[|~|!|(?!(?:data|else|if|import|let|then|type|val)\\b)[A-Z_a-z][0-9A-Z_a-z]*|[0-9]+)",
+      "end": "(?!\\G)(?=\\)|,)",
+      "patterns": [
+        { "include": "#label" },
+        { "include": "#expr" },
+        { "include": "#trivia" },
+        { "include": "#tokens" }
+      ]
     },
     "type": { "patterns": [ { "include": "#type_group" } ] },
     "expr": {
@@ -265,7 +284,7 @@
                 "0": { "name": "punctuation.section.braces.end.ml" }
               },
               "patterns": [
-                { "include": "#expr" },
+                { "include": "#stmt" },
                 { "include": "#trivia" },
                 { "include": "#tokens" }
               ]
@@ -317,7 +336,7 @@
                 "0": { "name": "punctuation.section.braces.end.ml" }
               },
               "patterns": [
-                { "include": "#expr" },
+                { "include": "#stmt" },
                 { "include": "#trivia" },
                 { "include": "#tokens" }
               ]
@@ -356,7 +375,10 @@
         { "name": "keyword.control.if.ml", "match": "\\bif\\b" },
         { "name": "keyword.operator.arrow.ml", "match": "->" },
         { "name": "keyword.operator.eqeq.ml", "match": "==" },
-        { "name": "punctuation.separator.ml", "match": "\\(" },
+        {
+          "name": "punctuation.separator.ml",
+          "match": "\\((?!\\*[^\\n*]*\\*(?:\\*|[^\\n)*][^\\n*]*\\*)*\\))"
+        },
         { "name": "punctuation.separator.ml", "match": "\\)" },
         { "name": "punctuation.accessor.ml", "match": "\\." },
         { "name": "punctuation.separator.ml", "match": "~" },

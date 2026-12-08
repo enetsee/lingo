@@ -29,7 +29,15 @@
     },
     "column_list": { "patterns": [ { "include": "#column" } ] },
     "column": {
-      "patterns": [ { "include": "#expr" }, { "include": "#alias" } ]
+      "name": "meta.column.wide",
+      "begin": "(?=\\(|(?!(?:and|as|asc|by|desc|distinct|from|group|having|join|limit|offset|on|or|order|select|where)\\b)[A-Z_a-z][0-9A-Z_a-z]*|[0-9]+|\"[^\"\\\\]*\")",
+      "end": "(?!\\G)(?=\\bfrom\\b|,)",
+      "patterns": [
+        { "include": "#expr" },
+        { "include": "#alias" },
+        { "include": "#trivia" },
+        { "include": "#tokens" }
+      ]
     },
     "alias": {
       "name": "meta.alias.wide",
@@ -129,7 +137,15 @@
     },
     "order_list": { "patterns": [ { "include": "#order_key" } ] },
     "order_key": {
-      "patterns": [ { "include": "#expr" }, { "include": "#direction" } ]
+      "name": "meta.order.key.wide",
+      "begin": "(?=\\(|(?!(?:and|as|asc|by|desc|distinct|from|group|having|join|limit|offset|on|or|order|select|where)\\b)[A-Z_a-z][0-9A-Z_a-z]*|[0-9]+|\"[^\"\\\\]*\")",
+      "end": "(?!\\G)(?=\\blimit\\b|,|;)",
+      "patterns": [
+        { "include": "#expr" },
+        { "include": "#direction" },
+        { "include": "#trivia" },
+        { "include": "#tokens" }
+      ]
     },
     "direction": { "patterns": [] },
     "limit": {

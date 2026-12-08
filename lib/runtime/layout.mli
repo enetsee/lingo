@@ -212,7 +212,18 @@ val doc
   -> Siesta.Green.node
   -> Ir.Kind.t Handsome.Utf8.t
 
-(** [doc] rendered at [width]. *)
+(** [doc] rendered at [width].
+
+    A blank line in the source is kept where the boundary there breaks hard
+    anyway: between two statements, between two members, or in front of a
+    comment on a line of its own. Two or more blank lines become one. A blank
+    line just inside a delimiter goes, as does one where the boundary may
+    stay on one line. The output keeps a blank line wherever the source had
+    one, so formatting it again changes nothing.
+
+    The output ends with the node's last token, with no newline after it. A
+    node may be one expression inside a file, so nothing here knows where the
+    file ends. A caller writing a whole file adds the final newline. *)
 val format
   :  ?trace:(step:string -> kind:Ir.Kind.t -> unit)
   -> Ir.Layout.t

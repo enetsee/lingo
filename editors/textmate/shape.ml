@@ -14,6 +14,15 @@ type split =
   ; close : close
   }
 
+type finish =
+  | Looks_behind of string
+  | Takes_token of Core.Token.def
+  | Takes_closer of
+      { pair : Core.Rule.def
+      ; open_ : Core.Token.def
+      ; close : Core.Token.def
+      }
+
 type t =
   | Delimited of
       { open_ : Core.Token.def
@@ -23,7 +32,7 @@ type t =
   | Region of
       { begin_regex : string
       ; begin_captures : (int * Scopes.Scope.t) list
-      ; end_regex : string
+      ; finish : finish
       ; body_from : int
       ; use_identity : bool
       ; ahead : bool
@@ -430,7 +439,11 @@ let region_begin
    opens on the name, which the [begin] takes as it takes a keyword. A rule
    of several children that starts with nothing of its own opens on a
    lookahead for the tokens it may start with, where every one of them is a
-   literal: a lambda's head starts with the bracket of its parameters.
+   token: a lambda's head starts with the bracket of its parameters. A name
+   among them is guarded as it is wherever a child takes it, so the
+   lookahead fires where the lexer gives the text to that name and nowhere
+   else. The first child may be absent, and the tokens the rule may start
+   with cover that case too.
 
    A name or a lookahead opens a region at every place its list meets the
    token. That is right only where nothing else in the list takes the same
@@ -449,11 +462,11 @@ let other_lead (facts : Core.Facts.t) (rule : Core.Rule.def) : lead option =
   if
     (not written)
     || Array.length rule.children < 2
-    || (not (is_required rule.children.(0)))
     || Core.Facts.is_nullable facts rule.id
   then None
   else (
-    match token_of_child facts rule.children.(0) with
+    let first_child = rule.children.(0) in
+    match if is_required first_child then token_of_child facts first_child else None with
     | Some token ->
       (match token.klass with
        | Core.Grammar.Pattern _ -> Some (Takes token)
@@ -461,11 +474,7 @@ let other_lead (facts : Core.Facts.t) (rule : Core.Rule.def) : lead option =
     | None ->
       let first = Core.Kind.Set.elements (Core.Facts.first_of facts rule.id) in
       let tokens = List.filter_map first ~f:(Core.Facts.token_of_kind facts) in
-      if
-        tokens <> []
-        && List.length tokens = List.length first
-        && List.for_all tokens ~f:(fun (token : Core.Token.def) ->
-          Core.Token.text token <> None)
+      if tokens <> [] && List.length tokens = List.length first
       then Some (Looks tokens)
       else None)
 ;;
@@ -563,33 +572,190 @@ let shared_openers (facts : Core.Facts.t) (rule : Core.Rule.def) ~(lo : int) ~(h
     []
 ;;
 
-(* Children in [lo, hi) that end on text a lookbehind for [behind] matches. A
-   region that ends behind its last child ends behind one of these first. *)
+(* The tokens each rule may end on, and the rules it may end in: FIRST, read
+   from the other end.
+
+   A region that ends behind a text ends wherever its list comes back to a
+   place just behind that text. Its list comes back to such a place behind
+   every token it takes, and behind every region in it that ends. So what
+   counts is every token a child may end on, through every rule and every
+   expression under it, whether or not the child must be there.
+
+   The table is kept for the facts it was built from, as {!ends_ahead} keeps
+   its own. *)
+let lasts_kept : (Core.Facts.t * Core.Kind.Set.t array) option ref = ref None
+
+let lasts (facts : Core.Facts.t) : Core.Kind.Set.t array =
+  match !lasts_kept with
+  | Some (key, table) when key == facts -> table
+  | Some _ | None ->
+    let rules = Core.Facts.(facts.rules) in
+    let table = Array.make (Array.length rules) Core.Kind.Set.empty in
+    let of_kind (kind : Core.Kind.t) : Core.Kind.Set.t =
+      match Core.Facts.token_of_kind facts kind, Core.Facts.rule_of_kind facts kind with
+      | Some _, _ -> Core.Kind.Set.singleton kind
+      | None, Some target -> Core.Kind.Set.add kind table.(target.id)
+      | None, None -> Core.Kind.Set.empty
+    in
+    let of_kinds (kinds : Core.Kind.t array) : Core.Kind.Set.t =
+      Core.Kind.Set.unions (List.map (Array.to_list kinds) ~f:of_kind)
+    in
+    (* A child that may consume nothing lets the one in front of it end the
+       rule as well. *)
+    let consumes (child : Core.Rule.child) : bool =
+      is_required child
+      && Array.for_all child.alts ~f:(fun (kind : Core.Kind.t) ->
+        match Core.Facts.rule_of_kind facts kind with
+        | Some target -> not (Core.Facts.is_nullable facts target.id)
+        | None -> true)
+    in
+    let rec from_the_end (children : Core.Rule.child list) : Core.Kind.Set.t =
+      match children with
+      | [] -> Core.Kind.Set.empty
+      | child :: before ->
+        let own = of_kinds child.alts in
+        if consumes child then own else Core.Kind.Set.union own (from_the_end before)
+    in
+    let of_rule (rule : Core.Rule.def) : Core.Kind.Set.t =
+      match
+        Array.find_opt
+          Core.Facts.(facts.blocks)
+          ~f:(fun (block : Core.Block.def) -> block.rule_id = rule.id)
+      with
+      | Some block ->
+        let postfix =
+          List.map (Array.to_list block.postfix) ~f:(fun (postfix : Core.Block.postfix) ->
+            match postfix.p_body with
+            | Core.Block.Nothing -> Core.Kind.Set.singleton postfix.p_lead
+            | Core.Block.Then kinds -> of_kinds kinds
+            | Core.Block.Enclosed { close; _ } -> Core.Kind.Set.singleton close)
+        in
+        (* An operator's operand is the expression itself. *)
+        let operand =
+          if Array.length block.prefix > 0 || Array.length block.infix > 0
+          then Core.Kind.Set.singleton block.kind
+          else Core.Kind.Set.empty
+        in
+        Core.Kind.Set.unions (operand :: of_kinds block.atoms :: postfix)
+      | None ->
+        (match rule.frame with
+         | Core.Rule.Delimited { close; _ } -> Core.Kind.Set.singleton close
+         | Core.Rule.Separated { sep_tok; trailing; _ } ->
+           let elements =
+             Core.Kind.Set.unions
+               (List.map
+                  (Array.to_list rule.children)
+                  ~f:(fun (child : Core.Rule.child) -> of_kinds child.alts))
+           in
+           (match trailing with
+            | Core.Grammar.Never -> elements
+            | Core.Grammar.On_break | Core.Grammar.Always ->
+              Core.Kind.Set.add sep_tok elements)
+         | Core.Rule.Plain | Core.Rule.Committed _ ->
+           from_the_end (List.rev (Array.to_list rule.children)))
+    in
+    let changed = ref true in
+    while !changed do
+      changed := false;
+      Array.iter rules ~f:(fun (rule : Core.Rule.def) ->
+        let next = of_rule rule in
+        if not (Core.Kind.Set.subset next table.(rule.id))
+        then (
+          table.(rule.id) <- Core.Kind.Set.union next table.(rule.id);
+          changed := true))
+    done;
+    lasts_kept := Some (facts, table);
+    table
+;;
+
+(* A text the child may end on that a lookbehind for [behind] matches. *)
+let may_end_on (facts : Core.Facts.t) (child : Core.Rule.child) ~(behind : string)
+  : string option
+  =
+  let table = lasts facts in
+  let ends =
+    Core.Kind.Set.unions
+      (List.map (Array.to_list child.alts) ~f:(fun (kind : Core.Kind.t) ->
+         match
+           Core.Facts.token_of_kind facts kind, Core.Facts.rule_of_kind facts kind
+         with
+         | Some _, _ -> Core.Kind.Set.singleton kind
+         | None, Some target -> table.(target.id)
+         | None, None -> Core.Kind.Set.empty))
+  in
+  List.find_map (Core.Kind.Set.elements ends) ~f:(fun (kind : Core.Kind.t) ->
+    match Option.bind (Core.Facts.token_of_kind facts kind) Core.Token.text with
+    | Some text when ends_with ~suffix:behind text -> Some text
+    | Some _ | None -> None)
+;;
+
+(* Whether a rule emits as a bare list. [splices] is {!spliced}, which is
+   defined after what it reads. *)
+let splices : (Core.Facts.t -> Scopes.t -> Core.Rule.def -> bool) ref =
+  ref (fun _ _ _ -> false)
+;;
+
+(* Children in [lo, hi] that may end on text a lookbehind for [behind]
+   matches, where something of the region still follows them. A region that
+   ends behind its last child ends behind one of these first.
+
+   Every child in front of [hi] has the last child behind it. The last child
+   ends the region, unless it is a list spliced into the region's own. Then
+   each child of that list but its last has more of the list behind it, and
+   the list's last child is read the same way. *)
 let early_closers
       (facts : Core.Facts.t)
+      (scopes : Scopes.t)
       (rule : Core.Rule.def)
       ~(lo : int)
       ~(hi : int)
       ~(behind : string)
   : conflict list
   =
-  List.init ~len:(max 0 (hi - lo)) ~f:(fun offset -> lo + offset)
+  let rec spliced_last ~(visited : Core.Rule.id list) (child : Core.Rule.child)
+    : string option
+    =
+    List.find_map (Array.to_list child.alts) ~f:(fun (kind : Core.Kind.t) ->
+      match Core.Facts.rule_of_kind facts kind with
+      | Some target
+        when (not (List.mem target.id ~set:visited))
+             && Array.length target.children > 0
+             && (match target.frame, target.origin with
+                 | (Core.Rule.Plain | Core.Rule.Committed _), Core.Rule.User -> true
+                 | _ -> false)
+             && !splices facts scopes target ->
+        let last = Array.length target.children - 1 in
+        let inner =
+          List.find_map
+            (List.init ~len:last ~f:(fun index -> target.children.(index)))
+            ~f:(may_end_on facts ~behind)
+        in
+        (match inner with
+         | Some _ -> inner
+         | None -> spliced_last ~visited:(target.id :: visited) target.children.(last))
+      | Some _ | None -> None)
+  in
+  List.init ~len:(max 0 (hi - lo + 1)) ~f:(fun offset -> lo + offset)
   |> List.filter_map ~f:(fun (index : int) ->
-    match ends_on facts rule.children.(index) with
-    | Some text when ends_with ~suffix:behind text ->
-      Some (Closes { child = index; text })
-    | Some _ | None -> None)
+    let child = rule.children.(index) in
+    let text =
+      if index < hi
+      then may_end_on facts child ~behind
+      else spliced_last ~visited:[ rule.id ] child
+    in
+    Option.map (fun text -> Closes { child = index; text }) text)
 ;;
 
 let region_conflicts
       (facts : Core.Facts.t)
+      (scopes : Scopes.t)
       (rule : Core.Rule.def)
       ~(lo : int)
       ~(hi : int)
       ~(behind : string)
   : conflict list
   =
-  shared_openers facts rule ~lo ~hi @ early_closers facts rule ~lo ~hi ~behind
+  shared_openers facts rule ~lo ~hi @ early_closers facts scopes rule ~lo ~hi ~behind
 ;;
 
 (* -- what a child's own patterns open ------------------------------------- *)
@@ -683,6 +849,8 @@ let spliced (facts : Core.Facts.t) (scopes : Scopes.t) (rule : Core.Rule.def) : 
   | Core.Rule.Plain | Core.Rule.Committed _ ->
     capture_parts facts scopes rule = None && not (regional facts scopes rule)
 ;;
+
+let () = splices := spliced
 
 let block_of (facts : Core.Facts.t) (rule : Core.Rule.def) : Core.Block.def option =
   Array.find_opt
@@ -927,7 +1095,7 @@ let cuts
   let last = Array.length rule.children - 1 in
   let clean ~(lo : int) ~(hi : int) ~(behind : string option) : bool =
     match behind with
-    | Some behind -> region_conflicts facts rule ~lo ~hi ~behind = []
+    | Some behind -> region_conflicts facts scopes rule ~lo ~hi ~behind = []
     | None -> shared_openers facts rule ~lo ~hi = []
   in
   let ends_region (text : string) : bool =
@@ -1037,7 +1205,9 @@ let split_of
   =
   let last = Array.length rule.children - 1 in
   let closing = Some closing in
-  if region_conflicts facts rule ~lo:from ~hi:last ~behind:(Option.get closing) <> []
+  if
+    region_conflicts facts scopes rule ~lo:from ~hi:last ~behind:(Option.get closing)
+    <> []
   then (
     match cuts facts scopes rule ~from ~closing with
     | (split, _) :: _ ->
@@ -1046,12 +1216,97 @@ let split_of
   else worth_cutting facts scopes rule ~from ~closing
 ;;
 
+(* How a region with a closing text ends, and where it is cut, where it can be
+   told.
+
+   A lookbehind for the text is tried first, and it is exact where nothing
+   the region's list comes back to the text before the end. Where something
+   does, the region's end takes its last child instead, where that child is
+   a literal or a matched pair. A token an inner region took is then gone,
+   and only one the region's own list meets can end it: the literal itself,
+   or the pair's opener or closer. The pair's body becomes a region of its
+   own that ends in front of the closer, and the region's end takes the
+   closer. *)
+let finish_of
+      (facts : Core.Facts.t)
+      (scopes : Scopes.t)
+      (rule : Core.Rule.def)
+      ~(from : int)
+  : (finish * split list) option
+  =
+  match closing_text facts rule with
+  | None -> None
+  | Some closing ->
+    let last = Array.length rule.children - 1 in
+    let splits = split_of facts scopes rule ~from ~closing in
+    if
+      splits <> []
+      || region_conflicts facts scopes rule ~lo:from ~hi:last ~behind:closing = []
+    then Some (Looks_behind closing, splits)
+    else (
+      let child = rule.children.(last) in
+      let taker =
+        match token_of_child facts child, pair_of_child facts child with
+        | Some token, _ when Core.Token.text token <> None ->
+          Some (Takes_token token, [ token.kind ])
+        | Some _, _ -> None
+        | None, Some (pair, open_, close) ->
+          (match
+             Core.Facts.token_of_kind facts open_, Core.Facts.token_of_kind facts close
+           with
+           | Some open_token, Some close_token ->
+             Some
+               ( Takes_closer { pair; open_ = open_token; close = close_token }
+               , [ open_; close ] )
+           | _ -> None)
+        | None, None -> None
+      in
+      match taker with
+      | None -> None
+      | Some (finish, kinds) ->
+        let splits = worth_cutting facts scopes rule ~from ~closing:None in
+        let rest =
+          match List.rev splits with
+          | (split : split) :: _ -> split.upto + 1
+          | [] -> from
+        in
+        let met =
+          List.exists
+            (takes facts scopes rule ~lo:rest ~hi:(last - 1))
+            ~f:(fun (kind, _) -> List.exists kinds ~f:(Core.Kind.equal kind))
+        in
+        if shared_openers facts rule ~lo:rest ~hi:last = [] && not met
+        then Some (finish, splits)
+        else None)
+;;
+
 (* A lookbehind for the text a region ends behind. A word takes a boundary on
    each side, or [(?<=end)] would end the region behind [append]. *)
 let behind (text : string) : string =
   if Oniguruma.is_word_shaped text
   then "(?<=\\b" ^ Oniguruma.escape text ^ ")\\b"
   else "(?<=" ^ Oniguruma.escape text ^ ")"
+;;
+
+(* A rule that opens on a literal and whose last child is a literal or a
+   matched pair has always been a region. Any other region was added. *)
+let is_added (facts : Core.Facts.t) (rule : Core.Rule.def) : bool =
+  opening_token facts rule = None
+  || ends_on facts rule.children.(Array.length rule.children - 1) = None
+;;
+
+(* Whether a region with a closing text has no end that can be told. *)
+let behind_fails
+      (facts : Core.Facts.t)
+      (scopes : Scopes.t)
+      (rule : Core.Rule.def)
+      ~(lead : lead)
+  : bool
+  =
+  closing_text facts rule <> None
+  &&
+  let _, _, from, _, _ = begin_of facts scopes rule lead in
+  finish_of facts scopes rule ~from = None
 ;;
 
 (* A rule whose last child is a literal or a matched pair has always been a
@@ -1070,38 +1325,70 @@ let region
     let begin_regex, begin_captures, body_from, use_identity, ahead =
       begin_of facts scopes rule lead
     in
-    let last = Array.length rule.children - 1 in
-    let splits = split_of facts scopes rule ~from:body_from ~closing in
     (* A rule that opens on a literal, and whose last child is a literal or
        a matched pair, has always been a region, and the backend refuses it
-       where its list cannot tell two children apart. Any other is one only
-       where nothing of that kind is left, so that no grammar is refused for
-       a region it did not have before. *)
-    let added =
-      opening_token facts rule = None || ends_on facts rule.children.(last) = None
+       where its end cannot be told. Any other is one only where its end can
+       be, so that no grammar is refused for a region it did not have
+       before. *)
+    let claimed =
+      (not ahead)
+      && opening_token facts rule <> None
+      && kept_for_a_claim facts scopes rule
     in
-    let left =
-      splits = []
-      && region_conflicts facts rule ~lo:body_from ~hi:last ~behind:closing <> []
+    let region (finish : finish) (splits : split list) : t =
+      Region
+        { begin_regex; begin_captures; finish; body_from; use_identity; ahead; splits }
     in
-    if
-      ((not ahead)
-       && opening_token facts rule <> None
-       && kept_for_a_claim facts scopes rule)
-      || (added && left)
-    then None
-    else
-      Some
-        (Region
-           { begin_regex
-           ; begin_captures
-           ; end_regex = behind closing
-           ; body_from
-           ; use_identity
-           ; ahead
-           ; splits
-           })
+    (match finish_of facts scopes rule ~from:body_from with
+     | _ when claimed -> None
+     | Some (finish, splits) -> Some (region finish splits)
+     | None ->
+       if is_added facts rule then None else Some (region (Looks_behind closing) []))
   | None -> None
+;;
+
+(* Whether every way [rule] ends is in an expression of [block]. *)
+let ends_only_in (facts : Core.Facts.t) (block : Core.Block.def) (rule : Core.Rule.def)
+  : bool
+  =
+  let rec of_rule ~(visited : Core.Rule.id list) (rule : Core.Rule.def) : bool =
+    (not (List.mem rule.id ~set:visited))
+    && Option.is_none (block_of facts rule)
+    &&
+    match rule.frame with
+    | Core.Rule.Delimited _ | Core.Rule.Separated _ -> false
+    | Core.Rule.Plain | Core.Rule.Committed _ ->
+      from_the_end ~visited:(rule.id :: visited) (List.rev (Array.to_list rule.children))
+  and from_the_end ~(visited : Core.Rule.id list) (children : Core.Rule.child list) : bool
+    =
+    match children with
+    | [] -> false
+    | child :: before ->
+      Array.for_all child.alts ~f:(fun (kind : Core.Kind.t) ->
+        Core.Kind.equal kind block.kind
+        ||
+        match Core.Facts.rule_of_kind facts kind with
+        | Some target -> of_rule ~visited target
+        | None -> false)
+      && (is_required child || from_the_end ~visited before)
+  in
+  of_rule ~visited:[] rule
+;;
+
+(* The operators that may follow [rule], where the expression they belong to
+   has [rule] at its end and [rule] ends in no expression of that block that
+   would take them first. *)
+let operators_after (facts : Core.Facts.t) (rule : Core.Rule.def) : Core.Kind.Set.t =
+  let table = lasts facts in
+  Array.to_list Core.Facts.(facts.blocks)
+  |> List.filter ~f:(fun (block : Core.Block.def) ->
+    Core.Kind.Set.mem table.(block.rule_id) rule.kind
+    && not (ends_only_in facts block rule))
+  |> List.concat_map ~f:(fun (block : Core.Block.def) ->
+    List.map (Array.to_list block.infix) ~f:(fun (op : Core.Block.op) -> op.op_kind)
+    @ List.map (Array.to_list block.postfix) ~f:(fun (postfix : Core.Block.postfix) ->
+      postfix.p_lead))
+  |> Core.Kind.Set.of_list
 ;;
 
 (* -- a region that ends in front of what follows it ------------------------ *)
@@ -1120,7 +1407,10 @@ let region
    own list takes. The parser leaves the rule at such a token, and the list
    has no use for it. An operator of the expression a rule ends in is no
    such token: the expression takes it, in the parser and here, which is why
-   the set read is the one that leaves those out.
+   the set read is the one that leaves those out. An operator of the
+   expression the rule is an operand of is one, unless the rule always ends
+   in that same expression: [X : T, Y : U] ends the first condition at the
+   comma.
 
    A token that may follow has to be a literal, or there is nothing to look
    ahead for. The end of the input follows some rules too, and needs no
@@ -1144,15 +1434,14 @@ let open_parts
   : (Core.Token.def list * split list) option
   =
   let last = Array.length rule.children - 1 in
-  let after = Core.Kind.Set.elements (Core.Facts.follow_outside_of facts rule.id) in
-  let until = List.filter_map after ~f:(Core.Facts.token_of_kind facts) in
-  (* The end is tried in the list of the children from [lo] on, so those are
-     the ones that must take none of the tokens it looks ahead for. *)
-  let clear ~(lo : int) : bool =
-    let taken = takes facts scopes rule ~lo ~hi:last in
-    not
-      (List.exists until ~f:(fun (token : Core.Token.def) ->
-         List.exists taken ~f:(fun (kind, _) -> Core.Kind.equal kind token.kind)))
+  let tokens_of (kinds : Core.Kind.Set.t) : Core.Token.def list =
+    List.filter_map (Core.Kind.Set.elements kinds) ~f:(Core.Facts.token_of_kind facts)
+  in
+  let outside = tokens_of (Core.Facts.follow_outside_of facts rule.id) in
+  let operators = tokens_of (operators_after facts rule) in
+  let taken_from ~(lo : int) (token : Core.Token.def) : bool =
+    List.exists (takes facts scopes rule ~lo ~hi:last) ~f:(fun (kind, _) ->
+      Core.Kind.equal kind token.kind)
   in
   let worth = worth_cutting facts scopes rule ~from ~closing:None in
   let rest =
@@ -1160,7 +1449,9 @@ let open_parts
     | (split : split) :: _ -> split.upto + 1
     | [] -> from
   in
-  let splits =
+  (* The cuts that leave a last list taking none of [until]. *)
+  let cut_clear (until : Core.Token.def list) : split list option =
+    let clear ~(lo : int) : bool = not (List.exists until ~f:(taken_from ~lo)) in
     if clear ~lo:rest
     then Some worth
     else (
@@ -1172,8 +1463,30 @@ let open_parts
       | Some (split, _) -> Some (worth @ [ split ])
       | None -> None)
   in
-  match splits with
-  | Some splits
+  let after (splits : split list) : int =
+    match List.rev splits with
+    | (split : split) :: _ -> split.upto + 1
+    | [] -> from
+  in
+  (* An operator the last list takes stays out of the end, where nothing
+     else would let the region be one: [if (c) \{ a \} else \{ b \} (x)]
+     leaves the call inside the [if]. *)
+  let parts =
+    match cut_clear (outside @ operators) with
+    | Some splits -> Some (outside @ operators, splits)
+    | None ->
+      (match cut_clear outside with
+       | Some splits ->
+         let lo = after splits in
+         Some
+           ( outside
+             @ List.filter operators ~f:(fun (token : Core.Token.def) ->
+               not (taken_from ~lo token))
+           , splits )
+       | None -> None)
+  in
+  match parts with
+  | Some (until, splits)
     when until <> []
          && List.for_all until ~f:(fun (token : Core.Token.def) ->
            Core.Token.text token <> None) -> Some (until, splits)
@@ -1187,7 +1500,7 @@ let open_region
       ~(lead : lead)
   : t option
   =
-  if closing_text facts rule <> None
+  if closing_text facts rule <> None && not (behind_fails facts scopes rule ~lead)
   then None
   else (
     let begin_regex, begin_captures, body_from, use_identity, ahead =
@@ -1208,6 +1521,12 @@ let open_region
 
 (* -- the lists a grammar's entries are tried in ----------------------------- *)
 
+(* The shape a rule emits as. [shape_of] is {!of_rule}, which is defined after
+   everything it reads. *)
+let shape_of : (Core.Facts.t -> Scopes.t -> Core.Rule.def -> t) ref =
+  ref (fun _ _ _ -> Flat)
+;;
+
 (* The children that share a list, for each rule that owns one: the body of a
    pair, and each part of a region between its cuts. Nothing here asks
    {!alone}, which reads this. *)
@@ -1219,31 +1538,17 @@ let parts_of (facts : Core.Facts.t) (scopes : Scopes.t) (rule : Core.Rule.def)
   | Core.Rule.Delimited _ -> [ 0, last ]
   | Core.Rule.Separated _ -> []
   | Core.Rule.Plain | Core.Rule.Committed _ ->
-    if not (regional facts scopes rule)
-    then []
-    else (
-      let lead =
-        match opening_token facts rule with
-        | Some token -> Some (Takes token)
-        | None -> other_lead facts rule
+    let cut (from : int) (splits : split list) : (int * int) list =
+      let lo, parts =
+        List.fold_left splits ~init:(from, []) ~f:(fun (lo, parts) (split : split) ->
+          split.upto + 1, (lo, split.upto) :: parts)
       in
-      match lead with
-      | None -> []
-      | Some lead ->
-        let _, _, from, _, _ = begin_of facts scopes rule lead in
-        let splits =
-          match closing_text facts rule with
-          | Some closing -> split_of facts scopes rule ~from ~closing
-          | None ->
-            (match open_parts facts scopes rule ~from with
-             | Some (_, splits) -> splits
-             | None -> [])
-        in
-        let lo, parts =
-          List.fold_left splits ~init:(from, []) ~f:(fun (lo, parts) (split : split) ->
-            split.upto + 1, (lo, split.upto) :: parts)
-        in
-        List.rev ((lo, last) :: parts))
+      List.rev ((lo, last) :: parts)
+    in
+    (match !shape_of facts scopes rule with
+     | Region { body_from; splits; _ } | Open { body_from; splits; _ } ->
+       cut body_from splits
+     | Delimited _ | Capture _ | Tailed _ | Flat -> [])
 ;;
 
 (* Every list: a rule's parts, the operand of each operator that encloses
@@ -1357,14 +1662,14 @@ let undecided (facts : Core.Facts.t) (scopes : Scopes.t) : undecided list =
 let () =
   decide
   := fun facts scopes rule ->
+       let ends (lead : lead) : bool =
+         (closing_text facts rule <> None
+          && ((not (is_added facts rule)) || not (behind_fails facts scopes rule ~lead)))
+         || open_region facts scopes rule ~lead <> None
+       in
        match opening_token facts rule, other_lead facts rule with
-       | Some token, _ ->
-         closing_text facts rule <> None
-         || open_region facts scopes rule ~lead:(Takes token) <> None
-       | None, Some lead ->
-         alone facts scopes rule lead
-         && (closing_text facts rule <> None
-             || open_region facts scopes rule ~lead <> None)
+       | Some token, _ -> ends (Takes token)
+       | None, Some lead -> alone facts scopes rule lead && ends lead
        | None, None -> false
 ;;
 
@@ -1497,8 +1802,16 @@ let of_rule (facts : Core.Facts.t) (scopes : Scopes.t) (rule : Core.Rule.def) : 
     | Some token -> Some (Takes token)
     | None -> if conditional () then other_lead facts rule else None
   in
+  (* A region whose end behind its text cannot be told ends in front of what
+     follows it instead, where that can be. *)
   let fixed () : t option =
-    Option.bind (lead ()) (fun lead -> region facts scopes rule ~lead)
+    Option.bind (lead ()) (fun lead ->
+      match region facts scopes rule ~lead with
+      | Some (Region _) as kept when behind_fails facts scopes rule ~lead ->
+        (match open_region facts scopes rule ~lead with
+         | Some shape -> Some shape
+         | None -> kept)
+      | other -> other)
   in
   let list () : t =
     match
@@ -1545,6 +1858,8 @@ let of_rule (facts : Core.Facts.t) (scopes : Scopes.t) (rule : Core.Rule.def) : 
   | Core.Rule.Separated _ -> Flat
 ;;
 
+let () = shape_of := of_rule
+
 (* What a rule's list still cannot tell apart, after any cut. A region that was
    cut has nothing left on either side, which is what makes a cut one. A list
    with a tail of its own answers as the plain list it would otherwise be. *)
@@ -1553,11 +1868,11 @@ let conflicts (facts : Core.Facts.t) (scopes : Scopes.t) (rule : Core.Rule.def)
   =
   let last = Array.length rule.children - 1 in
   match of_rule facts scopes rule with
-  | Region { splits = _ :: _; _ } | Open { splits = _ :: _; _ } -> []
-  | Region { splits = []; body_from; _ } ->
-    (match closing_text facts rule with
-     | Some behind -> region_conflicts facts rule ~lo:body_from ~hi:last ~behind
-     | None -> shared_openers facts rule ~lo:body_from ~hi:last)
+  | Region { splits = _ :: _; _ }
+  | Region { finish = Takes_token _ | Takes_closer _; _ }
+  | Open { splits = _ :: _; _ } -> []
+  | Region { splits = []; finish = Looks_behind behind; body_from; _ } ->
+    region_conflicts facts scopes rule ~lo:body_from ~hi:last ~behind
   | Open { splits = []; body_from; _ } -> shared_openers facts rule ~lo:body_from ~hi:last
   | Delimited _ | Capture _ | Tailed _ | Flat -> shared_openers facts rule ~lo:0 ~hi:last
 ;;
