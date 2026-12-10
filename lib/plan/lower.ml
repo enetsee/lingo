@@ -690,20 +690,77 @@ let block_of (f : Core.Facts.t) (msgs : Messages.Builder.t) (b : Core.Block.def)
 
 (* -- the plan -------------------------------------------------------------- *)
 
+(* The rules an instruction calls, as an atom or with [Call]. *)
+let rec called (plan_blocks : Ir.Plan.block array) (instr : Ir.Plan.instr) : int list =
+  match instr with
+  | Ir.Plan.Call rule -> [ rule ]
+  | Ir.Plan.Seq instrs -> List.concat_map (Array.to_list instrs) ~f:(called plan_blocks)
+  | Ir.Plan.Alt { arms; otherwise } ->
+    List.concat_map (Array.to_list arms) ~f:(fun (_, arm) -> called plan_blocks arm)
+    @ called plan_blocks otherwise
+  | Ir.Plan.Commit { body; _ } -> called plan_blocks body
+  | Ir.Plan.Loop { states; _ } ->
+    List.concat_map (Array.to_list states) ~f:(fun (state : Ir.Plan.loop_state) ->
+      called plan_blocks state.emits)
+  | Ir.Plan.Open _
+  | Ir.Plan.Close
+  | Ir.Plan.Trivia
+  | Ir.Plan.Bump
+  | Ir.Plan.Bump_reporting _
+  | Ir.Plan.Expect _
+  | Ir.Plan.Pratt _
+  | Ir.Plan.Drain _ -> []
+;;
+
+let called_by_block (block : Ir.Plan.block) (blocks : Ir.Plan.block array) : int list =
+  List.filter_map (Array.to_list block.atoms) ~f:(fun (_, atom) ->
+    match atom with
+    | Ir.Plan.Atom_rule rule -> Some rule
+    | Ir.Plan.Atom_token -> None)
+  @ List.concat_map (Array.to_list block.postfix) ~f:(fun (postfix : Ir.Plan.postfix) ->
+    called blocks postfix.body)
+;;
+
+(* A root ends by draining the input, and a rule that calls it must not run
+   that. So a root that the plan calls anywhere is lowered twice. The callers
+   keep the rule at its own index, lowered as any rule is. The root gets a
+   rule of its own after every rule of the facts, lowered as a root, and
+   [roots] names that one. A root nothing calls keeps one rule, lowered as a
+   root. *)
 let of_facts (facts : Core.Facts.t) : Ir.Plan.t * Messages.t =
   let msgs = Messages.Builder.create () in
   let block_of_rule = Array.make (Array.length facts.rules) (-1) in
   Array.iteri facts.blocks ~f:(fun block_index (block_def : Core.Block.def) ->
     block_of_rule.(block_def.rule_id) <- block_index);
-  let roots = Array.of_list facts.roots in
-  let is_root id = Array.exists roots ~f:(fun root -> Int.equal root id) in
+  let lowered ~(is_root : bool) (rule_def : Core.Rule.def) : Ir.Plan.rule =
+    rule_of facts msgs rule_def block_of_rule.(rule_def.id) is_root
+  in
   let rules =
     Array.map facts.rules ~f:(fun (rule_def : Core.Rule.def) ->
-      let block = block_of_rule.(rule_def.id)
-      and is_root = is_root rule_def.id in
-      rule_of facts msgs rule_def block is_root)
+      lowered ~is_root:(List.mem rule_def.id ~set:facts.roots) rule_def)
   in
   let blocks = Array.map facts.blocks ~f:(block_of facts msgs) in
+  let calls =
+    List.concat_map (Array.to_list rules) ~f:(fun (rule : Ir.Plan.rule) ->
+      called blocks rule.body)
+    @ List.concat_map (Array.to_list blocks) ~f:(fun (block : Ir.Plan.block) ->
+      called_by_block block blocks)
+  in
+  let next = ref (Array.length rules) in
+  let own = ref [] in
+  let roots =
+    Array.of_list
+      (List.map facts.roots ~f:(fun (root : Core.Rule.id) ->
+         if not (List.mem root ~set:calls)
+         then root
+         else (
+           own := rules.(root) :: !own;
+           rules.(root) <- lowered ~is_root:false facts.rules.(root);
+           let index = !next in
+           incr next;
+           index)))
+  in
+  let rules = Array.append rules (Array.of_list (List.rev !own)) in
   let pairs =
     Array.of_list
       (List.map (Core.Facts.delimiter_pairs facts) ~f:(fun (kind_open, kind_close) ->

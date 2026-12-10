@@ -61,6 +61,13 @@ type problem =
       reports its child missing where nothing in [first] is under the cursor.
       A child that can match nothing is never missing, so that report would
       be wrong on valid input. *)
+  | Drain_called of
+      { at : string
+      ; id : int
+      }
+  (** A [Call] or an atom reaches a rule that drains the input. The drain
+      would run where the rule is nested, and take the rest of the input as
+      extra. *)
   | Takes_what_follows of
       { at : string
       ; kinds : Ir.Kind.t list

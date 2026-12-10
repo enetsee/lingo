@@ -41,7 +41,11 @@ module Check = Check
     [raw] splices a hand-written pattern into a production's body. It is the
     way out for something the grammar cannot say: another language embedded
     in a string, or a comment that nests. The JSON is checked for shape and
-    then spliced as written. *)
+    then spliced as written.
+
+    A file starts at the grammar's first root. The other roots are entry
+    points for a parser, and the grammar holds one only where a rule refers
+    to it. *)
 val generate
   :  Scopes.t
   -> ?name:string

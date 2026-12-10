@@ -230,7 +230,12 @@ type rule =
 type t =
   { rules : rule array
   ; blocks : block array
-  ; roots : int array (** Indices into {!t.rules}, in declaration order. *)
+  ; roots : int array
+    (** Indices into {!t.rules}, in declaration order. A root ends with a
+          {!Drain}, and a rule that calls it must not run one. So a root that
+          some rule calls has two rules of one name. The callers keep the one
+          at its index in the facts, which has no drain. The root's own comes
+          after every rule of the facts, and this names it. *)
   ; pairs : (Kind.t * Kind.t) array (** Every matched pair, for a balanced skip. *)
   ; trivia : Kind.t array
   ; error_kind : Kind.t

@@ -282,6 +282,11 @@ val forwards_to
     Both the shape decision and the emission need these. Deriving them twice
     would let the two disagree. *)
 
+(** The root a file starts from: the grammar's first. The others are entry
+    points for a parser, and a file reaches one only through a rule that
+    refers to it. *)
+val file_root : Core.Facts.t -> Core.Rule.id option
+
 (** The token a child position holds, where it holds exactly one. *)
 val token_of_child : Core.Facts.t -> Core.Rule.child -> Core.Token.def option
 

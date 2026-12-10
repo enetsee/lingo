@@ -272,9 +272,20 @@ let optional_arg (label : string) (value : Emit.expr option)
   | Some value -> [ Ppxlib.Labelled label, value ]
 ;;
 
+(* A root that the plan calls has a second rule after every rule of the
+   facts, under the same name. That one is the root's own, and it takes the
+   name the manifest keeps for it. *)
+let parse_fn_of (plan : Ir.Plan.t) (index : int) : string =
+  let name = plan.rules.(index).name in
+  let earlier = Array.sub plan.rules ~pos:0 ~len:index in
+  if Array.exists earlier ~f:(fun (rule : Ir.Plan.rule) -> String.equal rule.name name)
+  then Core.Manifest.root_parse_fn name
+  else Core.Manifest.parse_fn name
+;;
+
 let parse_call (plan : Ir.Plan.t) (rule : int) : Emit.expr =
   Emit.eapply_labelled
-    (Emit.evar (Core.Manifest.parse_fn plan.rules.(rule).name))
+    (Emit.evar (parse_fn_of plan rule))
     [ Ppxlib.Nolabel, cursor; Ppxlib.Labelled "inbound", Emit.evar "passed_down" ]
 ;;
 
@@ -751,9 +762,8 @@ let cursor_arg : Emit.arg =
   Emit.arg_typed ~arg_name:"cursor" ~type_path:"Lingo_runtime.Cursor.t"
 ;;
 
-let rule_binding (plan : Ir.Plan.t) (rule : Ir.Plan.rule)
-  : string * Emit.arg list * Emit.expr
-  =
+let rule_binding (plan : Ir.Plan.t) (index : int) : string * Emit.arg list * Emit.expr =
+  let rule = plan.rules.(index) in
   (* A boundary rule starts from nothing, so a failure inside it stops at its
      own delimiters and recovery cannot leave a scope it was never in. *)
   let inbound = if rule.boundary then bitset plan [] else Emit.evar "inbound" in
@@ -774,7 +784,7 @@ let rule_binding (plan : Ir.Plan.t) (rule : Ir.Plan.rule)
   let body =
     if needed.recover then Emit.elet "recover" ~body:inbound ~rest:body else body
   in
-  Core.Manifest.parse_fn rule.name, [ cursor_arg; Emit.Named "inbound" ], body
+  parse_fn_of plan index, [ cursor_arg; Emit.Named "inbound" ], body
 ;;
 
 let block_bindings (plan : Ir.Plan.t) (block : int)
@@ -793,7 +803,7 @@ let block_bindings (plan : Ir.Plan.t) (block : int)
 
 let cluster (plan : Ir.Plan.t) : Emit.item =
   Emit.ilet_rec
-    (List.map (Array.to_list plan.rules) ~f:(rule_binding plan)
+    (List.init ~len:(Array.length plan.rules) ~f:(rule_binding plan)
      @ List.concat_map
          (List.init ~len:(Array.length plan.blocks) ~f:Fun.id)
          ~f:(block_bindings plan))
@@ -996,7 +1006,7 @@ let entry_point (plan : Ir.Plan.t) (root : int) : Emit.item =
        ~rest:
          (Emit.eseq
             [ Emit.eapply_labelled
-                (Emit.evar (Core.Manifest.parse_fn rule.name))
+                (Emit.evar (parse_fn_of plan root))
                 [ Ppxlib.Nolabel, cursor; Ppxlib.Labelled "inbound", bitset plan [] ]
             ; call "Build.finish" [ cursor ]
             ]))

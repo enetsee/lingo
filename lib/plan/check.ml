@@ -35,6 +35,10 @@ type problem =
       }
   | Close_without_open of { at : string }
   | Commit_matches_nothing of { at : string }
+  | Drain_called of
+      { at : string
+      ; id : int
+      }
   | Takes_what_follows of
       { at : string
       ; kinds : Ir.Kind.t list
@@ -65,6 +69,8 @@ let pp_problem (fmt : Format.formatter) : problem -> unit = function
   | Close_without_open { at } -> Format.fprintf fmt "%s: a close with nothing open" at
   | Commit_matches_nothing { at } ->
     Format.fprintf fmt "%s: a required child that can be empty" at
+  | Drain_called { at; id } ->
+    Format.fprintf fmt "%s: rule %d drains the input, and this calls it" at id
   | Takes_what_follows { at; kinds } ->
     Format.fprintf
       fmt
@@ -389,6 +395,23 @@ let run ?(template : bool = false) (p : Ir.Plan.t) : (unit, problem list) result
     | None -> ()
     | Some k -> kind at k
   in
+  let rec drains (i : Ir.Plan.instr) : bool =
+    match i with
+    | Drain _ -> true
+    | Seq xs -> Array.exists xs ~f:drains
+    | Alt a -> Array.exists a.arms ~f:(fun (_, arm) -> drains arm) || drains a.otherwise
+    | Commit c -> drains c.body
+    | Loop l -> Array.exists l.states ~f:(fun (s : Ir.Plan.loop_state) -> drains s.emits)
+    | Open _ | Close | Trivia | Bump | Bump_reporting _ | Expect _ | Call _ | Pratt _ ->
+      false
+  in
+  let draining = Array.map p.rules ~f:(fun (r : Ir.Plan.rule) -> drains r.body) in
+  let called at (r : int) : unit =
+    if r < 0 || r >= n_rules
+    then report (Rule_out_of_range { at; id = r })
+    else if draining.(r)
+    then report (Drain_called { at; id = r })
+  in
   (* Answers the depth this instruction leaves behind, and the lowest depth it
      passed through. A branch is walked on its own: it has to come back to
      zero, so the tree's shape does not depend on which one ran, and it has to
@@ -416,7 +439,7 @@ let run ?(template : bool = false) (p : Ir.Plan.t) : (unit, problem list) result
       opt_kind at e.placeholder;
       0, 0
     | Call r ->
-      if r < 0 || r >= n_rules then report (Rule_out_of_range { at; id = r });
+      called at r;
       0, 0
     | Pratt b ->
       if b.block < 0 || b.block >= n_blocks
@@ -509,8 +532,7 @@ let run ?(template : bool = false) (p : Ir.Plan.t) : (unit, problem list) result
       takes_atom at on;
       match atom with
       | Ir.Plan.Atom_token -> ()
-      | Ir.Plan.Atom_rule r ->
-        if r < 0 || r >= n_rules then report (Rule_out_of_range { at; id = r }));
+      | Ir.Plan.Atom_rule r -> called at r);
     Array.iteri b.postfix ~f:(fun pi (q : Ir.Plan.postfix) ->
       let at = sub at (Printf.sprintf "postfix %d" pi) in
       kind at q.lead;

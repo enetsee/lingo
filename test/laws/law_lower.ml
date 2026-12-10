@@ -12,7 +12,7 @@
 
       Mechanism. Part (a) makes every invariant [Check] holds a post-condition
       of the lowering, rather than a fact about the plans that happen to be in
-      test/expect. There are fourteen of them and this law restates none.
+      test/expect. There are fifteen of them and this law restates none.
 
       Parts (b) and (c) are one walk over the plan, collecting the ids it
       names, against the catalogue's length. The walk is this law's own: the

@@ -23,7 +23,7 @@
       reader defaults would have to be dropped and defaulted to the same
       value to stay hidden.
 
-      Coverage. One plan, forty broken ones and two near misses. The plan's loop reaches
+      Coverage. One plan, forty-two broken ones and two near misses. The plan's loop reaches
       both exit policies: it may end after an element, and ending after a
       separator reports the separator as extra. The round-trip says
       nothing about a plan no [of_facts] would build, and [of_facts] does not
@@ -374,6 +374,34 @@ let broken =
     , with_body (open_ (Ir.Plan.Call 99))
     , function
       | Plan.Check.Rule_out_of_range _ -> true
+      | _ -> false )
+  ; ( "a call to the rule that drains the input"
+    , { good with
+        rules =
+          [| file
+           ; list_rule
+           ; { item with
+               body = Ir.Plan.Seq [| Ir.Plan.Open n_item; Ir.Plan.Call 0; Ir.Plan.Close |]
+             }
+           ; paren
+          |]
+      }
+    , function
+      | Plan.Check.Drain_called _ -> true
+      | _ -> false )
+  ; ( "an atom that is the rule that drains the input"
+    , { good with
+        blocks =
+          [| { block with
+               atoms =
+                 [| [| k_word |], Ir.Plan.Atom_token
+                  ; [| k_lparen |], Ir.Plan.Atom_rule 0
+                 |]
+             }
+          |]
+      }
+    , function
+      | Plan.Check.Drain_called _ -> true
       | _ -> false )
   ; ( "a pratt call to a block that is not there"
     , with_body (open_ (Ir.Plan.Pratt { block = 99; min_bp = 0 }))

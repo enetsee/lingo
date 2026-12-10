@@ -80,6 +80,12 @@ let single_kind (child : Core.Rule.child) : Core.Kind.t option =
   | _ -> None
 ;;
 
+let file_root (facts : Core.Facts.t) : Core.Rule.id option =
+  match Core.Facts.(facts.roots) with
+  | first :: _ -> Some first
+  | [] -> None
+;;
+
 let token_of_child (facts : Core.Facts.t) (child : Core.Rule.child)
   : Core.Token.def option
   =
@@ -1594,9 +1600,9 @@ let lists (facts : Core.Facts.t) (scopes : Scopes.t)
         | Core.Block.Nothing | Core.Block.Then _ -> None))
   in
   let of_roots =
-    List.map
-      Core.Facts.(facts.roots)
-      ~f:(fun (root : Core.Rule.id) -> None, [ [| (Core.Facts.rule facts root).kind |] ])
+    match file_root facts with
+    | Some root -> [ None, [ [| (Core.Facts.rule facts root).kind |] ] ]
+    | None -> []
   in
   of_rules @ of_operators @ of_roots
 ;;
@@ -1695,7 +1701,7 @@ let element_of (facts : Core.Facts.t) (rule : Core.Rule.def)
           | Core.Block.Enclosed { content = Core.Block.One kinds; _ } -> holds kinds
           | Core.Block.Enclosed { content = Core.Block.Many { elem; _ }; _ } -> holds elem))
   in
-  if from_blocks || List.mem rule.id ~set:Core.Facts.(facts.roots)
+  if from_blocks || file_root facts = Some rule.id
   then None
   else (
     let around =

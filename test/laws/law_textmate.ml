@@ -3719,4 +3719,67 @@ let () =
   then Law.pass "(u) a token's regex takes what the lexer gives it"
 ;;
 
+(* -- (v) a file starts at the first root ----------------------------------- *)
+
+(* [Op] is a second root, an entry point for a parser alone. Read as the top
+   of a file, it would tie: [Base] may end in [Arg], and [Args] may follow
+   it behind a member name, and both open on [<]. A member name has no text
+   of its own to cut the list at, so the list cannot tell the two places
+   apart. No rule refers to [Op], so the file never meets
+   the tie, and the grammar is accepted without it. Put first, [Op] is the
+   file, and the same tie refuses it. *)
+let () =
+  let before = Law.failures () in
+  let open Core.Grammar in
+  let grammar (roots : string list) : Core.Grammar.t =
+    create
+      ~tokens:
+        [ punct ~name:"langle" "<"
+        ; punct ~name:"rangle" ">"
+        ; punct ~name:"comma" ","
+        ; punct ~name:"semi" ";"
+        ; pat
+            "member"
+            Redfa.Regex.(seq (singleton_char '.') (plus (range_char ~lo:'a' ~hi:'z')))
+        ; pat "word" Redfa.Regex.(plus (range_char ~lo:'a' ~hi:'z'))
+        ; pat ~trivia:Reformat "ws" Redfa.Regex.(plus (singleton_char ' '))
+        ]
+      ~roots
+      [ prod "File" [ child_rep "stmt" (Rule "Stmt") ]
+      ; prod "Stmt" [ child_req "name" (Token "word"); child_req "semi" (Token "semi") ]
+      ; prod
+          "Op"
+          [ child_req "base" (Rule "Base")
+          ; child_req "member" (Token "member")
+          ; child_opt "args" (Rule "Args")
+          ]
+      ; prod "Base" [ child_req "name" (Token "word"); child_opt "arg" (Rule "Arg") ]
+      ; prod "Arg" [ child_req "unit" (Token "word") ]
+        |> with_delimited ~open_tok:"langle" ~close_tok:"rangle"
+      ; prod "Args" [ child_rep "units" (Token "word") ]
+        |> with_delimited_sep ~open_tok:"langle" ~close_tok:"rangle" ~sep:"comma"
+      ]
+  in
+  let generated (roots : string list) : (string, Textmate.Check.problem list) result =
+    match Scopes.of_facts (facts_of (grammar roots)) ~overrides:[] with
+    | Ok scopes -> Textmate.generate scopes ~language:"witness" ()
+    | Error findings ->
+      failwith (String.concat ", " (List.map Scopes.finding_to_string findings))
+  in
+  (match generated [ "File"; "Op" ] with
+   | Error problems ->
+     Law.fail
+       "(v) a second root is refused: %s"
+       (String.concat ", " (List.map Textmate.Check.problem_to_string problems))
+   | Ok text ->
+     (match field "repository" (Yojson.Basic.from_string text) with
+      | Some repository when field "op" repository <> None ->
+        Law.fail "(v) the second root is in the repository"
+      | Some _ | None -> ()));
+  (match generated [ "Op"; "File" ] with
+   | Ok _ -> Law.fail "(v) the tie at the top of the file is accepted"
+   | Error _ -> ());
+  if Law.failures () = before then Law.pass "(v) a file starts at the first root"
+;;
+
 let () = Law.summarise "law_textmate"

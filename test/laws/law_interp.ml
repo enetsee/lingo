@@ -7,6 +7,8 @@
       (e) No node but the root begins with trivia.
       (f) [run] refuses an entry that names no rule, and one that names a rule
           opening no node of its own, and takes every entry [may_enter] admits.
+      (g) A root that another rule calls takes the rest of the input only
+          where a parse starts at it.
 
       Mechanism. Thirteen grammars, and for each of them a list of inputs
       written here. Every input goes through part (a) and part (b). The ones marked
@@ -440,6 +442,88 @@ let () =
       (String.concat
          " "
          (List.map (fun n -> Printf.sprintf "%s %d" n (Hashtbl.find reach n)) forms))
+;;
+
+(* -- (g) a root that another rule calls ------------------------------------ *)
+
+(* [File] and [Type] are roots, and other rules call both: [Group] holds a
+   [File], and [Decl] a [Type]. A parse that starts at a root takes the rest
+   of the input, and its last repeated child carries on to the end of it. A
+   call takes only what the rule holds. So a nested [File] ends at the brace,
+   and a nested [Type] at the semicolon. *)
+let () =
+  let before = Law.failures () in
+  let open Core.Grammar in
+  let grammar =
+    create
+      ~tokens:
+        [ punct ~name:"lbrace" "{"
+        ; punct ~name:"rbrace" "}"
+        ; punct ~name:"colon" ":"
+        ; punct ~name:"semi" ";"
+        ; pat "lower" Redfa.Regex.(plus (range_char ~lo:'a' ~hi:'z'))
+        ; pat
+            "upper"
+            Redfa.Regex.(
+              seq (range_char ~lo:'A' ~hi:'Z') (star (range_char ~lo:'a' ~hi:'z')))
+        ; pat ~trivia:Reformat "ws" Redfa.Regex.(plus (singleton_char ' '))
+        ]
+      ~roots:[ "File"; "Type" ]
+      [ prod "File" [ child_rep "item" (Rule "Item") ]
+      ; prod
+          "Item"
+          [ child_alt ~modifier:Exactly_one "item" [ Rule "Decl"; Rule "Group" ] ]
+      ; prod
+          "Decl"
+          [ child_req "name" (Token "lower")
+          ; child_req "colon" (Token "colon")
+          ; child_req "type" (Rule "Type")
+          ; child_req "semi" (Token "semi")
+          ]
+      ; prod
+          "Group"
+          [ child_req "open" (Token "lbrace")
+          ; child_req "file" (Rule "File")
+          ; child_req "close" (Token "rbrace")
+          ]
+      ; prod "Type" [ child_req "name" (Token "upper") ]
+      ]
+  in
+  match Core.Facts.of_grammar grammar with
+  | Error _ -> Law.fail "(g) the grammar does not check"
+  | Ok f ->
+    let plan, _ = Plan.Lower.of_facts f in
+    (match Plan.Check.run plan with
+     | Ok () -> ()
+     | Error problems ->
+       Law.fail
+         "(g) the plan does not check: %a"
+         (Format.pp_print_list
+            ~pp_sep:(fun f () -> Format.fprintf f "; ")
+            Plan.Check.pp_problem)
+         problems);
+    let reports (entry : int) (src : string) : Lingo_runtime.Diagnostic.kind list =
+      let _, diagnostics = Interp.run plan entry (Lex.run f src) in
+      List.map (fun (d : Lingo_runtime.Diagnostic.t) -> d.kind) diagnostics
+    in
+    let file = plan.Ir.Plan.roots.(0)
+    and type_ = plan.Ir.Plan.roots.(1) in
+    (match reports file "a : T ; { b : U ; } c : V ;" with
+     | [] -> ()
+     | kinds -> Law.fail "(g) a file reports %d diagnostics" (List.length kinds));
+    (match reports type_ "T" with
+     | [] -> ()
+     | kinds -> Law.fail "(g) a type alone reports %d diagnostics" (List.length kinds));
+    (match reports type_ "T x" with
+     | [ Lingo_runtime.Diagnostic.Extra _ ] -> ()
+     | kinds ->
+       Law.fail
+         "(g) a type with a word after it reports %d diagnostics"
+         (List.length kinds));
+    if Law.failures () = before
+    then
+      Law.pass
+        "(g) a root that another rule calls takes the rest only where a parse starts"
 ;;
 
 let () = Law.summarise "law_interp"

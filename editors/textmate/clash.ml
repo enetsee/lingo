@@ -190,9 +190,9 @@ let places (scopes : Scopes.t) ~(raw : Core.Rule.id -> bool) : (place * member l
   in
   let fresh () : Core.Rule.id list ref = ref [] in
   let root =
-    match Core.Facts.(facts.roots) with
-    | first :: _ -> [ Root, include_ ~visited:(fresh ()) (Core.Facts.rule facts first) ]
-    | [] -> []
+    match Shape.file_root facts with
+    | Some root -> [ Root, include_ ~visited:(fresh ()) (Core.Facts.rule facts root) ]
+    | None -> []
   in
   (* A region that is cut is one place for each part, all under the rule's
      name: each part is a list of its own, and a tie found in any of them is
@@ -297,7 +297,7 @@ let references (scopes : Scopes.t) (target : Core.Rule.def)
           | Core.Block.Enclosed { content = Core.Block.Many { elem; _ }; _ } ->
             Array.exists elem ~f:is_target))
   in
-  let from_root = List.mem target.id ~set:Core.Facts.(facts.roots) in
+  let from_root = Shape.file_root facts = Some target.id in
   if from_blocks || from_root
   then None
   else

@@ -260,9 +260,9 @@ let generate
         (entries @ trivia @ [ "tokens", Emit.tokens_entry ctx ])
     in
     let root =
-      match Core.Facts.(facts.roots) with
-      | first :: _ -> Key.of_rule (Core.Facts.rule facts (alias first)).name
-      | [] -> "tokens"
+      match Shape.file_root facts with
+      | Some root -> Key.of_rule (Core.Facts.rule facts (alias root)).name
+      | None -> "tokens"
     in
     let entries =
       prune
