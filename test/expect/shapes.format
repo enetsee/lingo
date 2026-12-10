@@ -152,4 +152,4 @@
   | {c let a;;letlet b a}
 @16
   | {c let
-  |   a;;letlet b a}
+  |     a;;letlet b a}

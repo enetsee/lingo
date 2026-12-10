@@ -862,8 +862,8 @@ let rec flat_end (es : entry array) (i : int) (stop : int) : int =
 ;;
 
 (* [indent] is what a boundary of this rule does to the lines after it. A rule
-   with one child has none, and nesting it changes nothing: each child of a plain
-   rule is indented from the line it starts on. *)
+   with one child has none, and nesting it changes nothing: its child starts
+   where it does, at its level. *)
 let nest_of (r : Ir.Layout.rule) = Handsome.Utf8.nest r.indent
 
 (* [walk env es i stop] is the children in [i, stop), one after another.
@@ -928,10 +928,21 @@ and step (e : env) (it : entry) (st : state) =
    own group still does not fit. [def f() = match (x) {] at a narrow ruler
    breaks in front of [match] and keeps [def f() =] together.
 
-   Each child is indented from the line it starts on, and [nest] goes on the
-   gaps alone, so a line a gap breaks onto is a continuation and steps in.
+   [nest] goes on the gaps alone, so a line a gap breaks onto is a
+   continuation and steps in. A child behind a gap is indented from the line
+   it starts on. Where the gap broke, that line is the rule's continuation.
    A block that opens on the header's last line is then indented from that
    line, whether the header broke or not.
+
+   A child glued to the one before it, with no gap that may break between
+   them, starts on that one's line, which may be a line it broke onto. A
+   rule glued there continues this one, so its lines step in from this
+   rule's level, and an annotation behind a pattern that broke lines up with
+   the pattern's second line. Counted from the line it starts on, every
+   rule glued behind one that broke stepped in once more. A matched pair
+   still opens from its opener's line, and a node with no rule, which only
+   recovery makes, keeps the line it starts on. A first child is glued
+   too: it starts where its rule does, at its rule's level.
 
    A child that breaks across lines on its own stays out of every group deciding
    a gap. A group holding a hard line break lays out broken, and the child's own
@@ -974,8 +985,28 @@ and split
       ~(nest : Ir.Kind.t Handsome.Utf8.t -> Ir.Kind.t Handsome.Utf8.t)
       (st : state)
   =
-  let group = Handsome.Utf8.group
-  and from_line = Handsome.Utf8.from_line in
+  let group = Handsome.Utf8.group in
+  let from_line (it : entry) (d : Ir.Kind.t Handsome.Utf8.t) : Ir.Kind.t Handsome.Utf8.t =
+    let continues =
+      match it.child with
+      | Siesta.Green.Node n ->
+        let k = Siesta.Green.kind n in
+        let ri =
+          if k < 0 || k >= Array.length e.lay.of_kind then -1 else e.lay.of_kind.(k)
+        in
+        ri >= 0
+        &&
+          (match e.lay.rules.(ri).frame with
+          | Delimited _ -> false
+          | Plain | Separated _ -> true)
+      | Siesta.Green.Token _ -> false
+    in
+    match it.before with
+    | Flat when continues ->
+      say e "glued";
+      d
+    | Flat | Fit | Fill | Hard _ -> Handsome.Utf8.from_line d
+  in
   let enter (it : entry) (st : state) =
     let st = { st with brk = stronger st.brk it.before; yields = false } in
     match it.gap with
@@ -1001,12 +1032,12 @@ and split
       and stood_gap = st.gap in
       let st = enter it st in
       let lead, d, after = child e it ~stood ~stood_gap st in
-      let gap =
+      let gap, d =
         if it.starts_line
         then (
           say e "new-line";
-          lead)
-        else nest lead
+          lead, from_line it d)
+        else nest lead, from_line it d
       in
       let broke = after.hard > st.hard in
       if broke then say e "split";
@@ -1014,7 +1045,7 @@ and split
       then
         go
           (i + 1)
-          ~out:(out ^^ group ~yields (group ~yields acc ^^ gap) ^^ from_line d)
+          ~out:(out ^^ group ~yields (group ~yields acc ^^ gap) ^^ d)
           ~yields:false
           empty
           after
@@ -1028,10 +1059,10 @@ and split
             (i + 1)
             ~out
             ~yields:true
-            (group ~yields acc ^^ filling e it (gap ^^ from_line d))
+            (group ~yields acc ^^ filling e it (gap ^^ d))
             after
         | Flat | Fit | Hard _ ->
-          go (i + 1) ~out ~yields:onward (group ~yields acc ^^ gap ^^ from_line d) after))
+          go (i + 1) ~out ~yields:onward (group ~yields acc ^^ gap ^^ d) after))
   in
   if i >= stop
   then empty, empty, st
@@ -1044,8 +1075,8 @@ and split
     let lead, d, st = child e it ~stood ~stood_gap (enter it st) in
     let d, st =
       if st.hard > before || it.joins || it.inside
-      then go (i + 1) ~out:(from_line d) ~yields:false empty st
-      else go (i + 1) ~out:empty ~yields:st.yields (from_line d) st
+      then go (i + 1) ~out:(from_line it d) ~yields:false empty st
+      else go (i + 1) ~out:empty ~yields:st.yields (from_line it d) st
     in
     lead, d, st)
 

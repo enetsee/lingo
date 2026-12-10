@@ -16,6 +16,10 @@
       [Rule]'s words fill, and the [Tail] behind them may break after its
       semicolon, so the last word counts the semicolon and not the note.
 
+      [Tail] is glued to the words, with no boundary that may break between
+      them. Where the words broke, the line [Tail] starts on is theirs, so
+      its own break steps in from [Rule]'s level and not from that line.
+
       No law states which layout is right, for the reason test/units/yields.ml
       gives: both hold the same tokens inside the same ruler. So these are
       literal expected strings, each formatted a second time to see that it
@@ -168,6 +172,15 @@ let () =
     "a list in front of a rule that may break behind its first token keeps its line"
     ~width:30
     ~expected:"rule alpha beta gamma delta;\n  one two three four five six"
+    "rule alpha beta gamma delta; one two three four five six";
+  (* [Tail] is glued behind the words, which broke. Its own break counts
+     from [Rule]'s level, so the note lines up with the words it follows.
+     Counted from the line [Tail] starts on, it would stand a step further
+     in. *)
+  check
+    "a rule glued behind one that broke continues at its parent's level"
+    ~width:20
+    ~expected:"rule alpha beta\n  gamma delta;\n  one two three four five six"
     "rule alpha beta gamma delta; one two three four five six";
   (* The gap in front of [thing] counts the list behind it as far as the
      list's first comma, where the list can end the line. Counted whole, the

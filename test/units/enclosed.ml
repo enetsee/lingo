@@ -482,7 +482,11 @@ let () =
      26 columns. [Args] passes on a decision it was handed. Behind a [!]
      nothing hands it one, so each of its lists decides for itself, and is
      indented by its own rule. Between brackets the pair's indent stands in
-     for that, which is why the lists above sit one step in and no more. *)
+     for that, which is why the lists above sit one step in and no more.
+
+     The second list is glued behind the bar, and the bar behind the first
+     list. Where the first broke, the second steps in from [Loose]'s level,
+     the same step the first took, and not from the line it starts on. *)
   let loose = "!aaaa, bbbb | cccc, dddd.;" in
   check "two lists with no brackets fit on one line" ~expected:loose (format 26 loose);
   check
@@ -491,7 +495,7 @@ let () =
     (format 25 loose);
   check
     "the second breaks where its own line does not fit"
-    ~expected:"!aaaa,\n  bbbb | cccc,\n    dddd.;"
+    ~expected:"!aaaa,\n  bbbb | cccc,\n  dddd.;"
     (format 16 loose);
   Law.summarise "enclosed"
 ;;

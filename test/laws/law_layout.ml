@@ -302,6 +302,7 @@ let steps =
   ; "break-fit"
   ; "break-fill"
   ; "filled"
+  ; "glued"
   ; "break-hard"
   ; "held-same"
   ; "held-line"
