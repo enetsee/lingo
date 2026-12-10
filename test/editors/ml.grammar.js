@@ -11,23 +11,9 @@ module.exports = grammar({
   word: $ => $.ident,
 
   rules: {
-    source_file: $ => optional(choice($.file, $.sig)),
-
-    file: $ => repeat1(field('item', $.decl)),
+    file: $ => repeat(field('item', $.decl)),
 
     decl: $ => field('kind', choice($.import, $.type_decl, $.data_decl, $.let_decl)),
-
-    sig: $ => repeat1(field('item', $.sig_item)),
-
-    sig_item: $ => field('kind', choice($.type_decl, $.val_decl)),
-
-    val_decl: $ => seq(
-      field('kw', 'val'),
-      field('name', $.ident),
-      field('colon', ':'),
-      field('ty', $._type),
-      field('semi', ';')
-    ),
 
     import: $ => seq(field('kw', 'import'), field('path', $.path), field('semi', ';')),
 

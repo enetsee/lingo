@@ -8,7 +8,6 @@
 "type" @keyword
 "data" @keyword
 "let" @keyword
-"val" @keyword
 "if" @keyword
 "then" @keyword
 "else" @keyword
@@ -38,7 +37,6 @@
 (comment) @comment
 
 ; one position of one rule
-(val_decl name: (ident) @function)
 (path_seg name: (ident) @variable.member)
 (type_decl name: (ident) @type)
 (data_decl name: (ident) @type)

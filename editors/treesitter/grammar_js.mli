@@ -36,6 +36,13 @@
     and fail the second. The binding powers carry over as precedences, which
     covers most of it. The rest would need the generator in the loop. *)
 
+(** Whether the rule tree-sitter starts at is one made up, named
+    {!Node.start}. A file starts at the grammar's first root, and a parse
+    there has to be able to match nothing where the root can. tree-sitter
+    lets only its start rule match nothing, so a root that may be empty and
+    that another rule refers to goes under a made-up one. *)
+val made_up_start : Core.Facts.t -> bool
+
 (** The file's text, or the reason a token has no JavaScript regex. *)
 val emit
   :  Core.Facts.t

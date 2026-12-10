@@ -53,10 +53,9 @@
       are the three that scope a child position, so every count in part (m)
       comes from those.
 
-      ml is the only one with several roots, so it alone reaches part (c)'s
-      claim about the rule tree-sitter starts at: with one root that is the
-      root's own node, and with several it is the one the emitter makes up to
-      choose between them.
+      ml is the only one with several roots. A file starts at the first, so
+      ml's grammar starts at [file], and [sig] and what only it holds are left
+      out. Parts (b), (c) and (d) each fail where one of them is not.
 
       What tree-sitter does, which the emitter has to match. It takes the last
       pattern that matches a node, so the highlight sections go catch-alls
@@ -74,8 +73,8 @@
       each has a witness instead.
 
       Part (n) carries one as well. tree-sitter's generator refuses a rule that
-      matches nothing, and the corpus held only two that could: ml's roots,
-      under the rule made up to choose between them. Its witness has a rule of
+      matches nothing, and the corpus holds only one that could: ml's [file],
+      which nothing refers to and so may be empty itself. Its witness has a rule of
       two optional children, a separated list that may be empty with and
       without a leading separator, a rule that is empty because its one child
       is, and a root that may be empty and that another rule refers to. The
@@ -84,9 +83,10 @@
 
       (h) and (n) are two of the generator's own complaints, found by running
       tree-sitter 0.26.9 over the corpus on 2026-11-20. Twelve of the thirteen
-      grammars generate. ml stops at a conflict between its two roots, which
-      both begin with a type declaration, and that is the kind of finding the
-      paragraph below leaves to the generator.
+      grammars generated then. ml stopped at a conflict between its two roots,
+      which were both under the start rule and both began with a type
+      declaration. A file now starts at the first root alone, and ml generates
+      under tree-sitter 0.26.9 as of 2026-12-10.
 
       A law may not build what it expects from the value it is checking. Part
       (l) reads the grammar rather than [Rule.def.binders], because a law that
@@ -469,14 +469,14 @@ let () =
        (match bodies, Core.Facts.(e.facts.roots) with
         | [], _ -> Law.fail "(c) %s: the grammar has no rules" e.name
         | _ :: _, [] -> ()
-        | (first, _) :: _, roots ->
-          (* One root is the rule tree-sitter starts at. Several need one made
-             up to choose between them, which is what the emitter names
-             {!Treesitter.Node.start}. *)
+        | (first, _) :: _, root :: _ ->
+          (* A file starts at the first root. Where that root may be empty and
+             another rule refers to it, tree-sitter starts at a rule made up to
+             hold it, which is what the emitter names {!Treesitter.Node.start}. *)
           let expected =
-            match roots with
-            | [ root ] -> node_of root
-            | [] | _ :: _ :: _ -> Treesitter.Node.start
+            if Treesitter.Grammar_js.made_up_start e.facts
+            then Treesitter.Node.start
+            else node_of root
           in
           if first <> expected
           then
@@ -485,26 +485,19 @@ let () =
               e.name
               first
               expected;
-          (* The made-up rule is the only thing that names the roots, so a root
-             it leaves out is one no parse can start at. *)
-          (match roots with
-           | [] | [ _ ] -> ()
-           | _ :: _ :: _ ->
-             let named =
-               match List.assoc_opt first bodies with
-               | Some body -> references body
-               | None -> []
-             in
-             List.iter
-               (fun root ->
-                  let name = node_of root in
-                  if not (List.mem name named)
-                  then
-                    Law.fail
-                      "(c) %s: the start rule does not reach the root %S"
-                      e.name
-                      name)
-               roots));
+          if first <> node_of root
+          then (
+            let named =
+              match List.assoc_opt first bodies with
+              | Some body -> references body
+              | None -> []
+            in
+            if not (List.mem (node_of root) named)
+            then
+              Law.fail
+                "(c) %s: the start rule does not reach the root %S"
+                e.name
+                (node_of root)));
        let seen = Hashtbl.create 64 in
        let rec walk (name : string) : unit =
          if not (Hashtbl.mem seen name)
@@ -1401,7 +1394,8 @@ let () =
    trace.
 
    Both directions. A binder or a scope that never reaches the page leaves an
-   editor with no way to follow a name. A pattern no declaration stands
+   editor with no way to follow a name. A production no file reaches is left
+   out of the grammar, and its binders with it. A pattern no declaration stands
    behind tags a position the author never called a binding site.
 
    A binder's node is its own token's, because [Check_names] rejects a binder
@@ -1427,38 +1421,42 @@ let () =
   in
   List.iter
     (fun (e : emitted) ->
+       let emitted_rules = List.map fst (rule_bodies e.out.grammar_js) in
        let declared =
          List.concat_map
            (fun (prod : Core.Grammar.production) ->
               let node = Treesitter.Node.of_rule prod.kind_name in
-              let scope =
-                if prod.opens_scope
-                then [ Printf.sprintf "(%s) @local.scope" node ]
-                else []
-              in
-              let definitions =
-                List.concat_map
-                  (fun (name : Core.Grammar.Name.Child.t) ->
-                     let named = Core.Grammar.Name.Child.to_string name in
-                     match binder_token prod name with
-                     | None ->
-                       Law.fail
-                         "(l) %s: the binder %s.%s does not hold a single token"
-                         e.name
-                         node
-                         named;
-                       []
-                     | Some token ->
-                       [ Printf.sprintf
-                           "(%s %s: (%s) @local.definition)"
+              if not (List.mem node emitted_rules)
+              then []
+              else (
+                let scope =
+                  if prod.opens_scope
+                  then [ Printf.sprintf "(%s) @local.scope" node ]
+                  else []
+                in
+                let definitions =
+                  List.concat_map
+                    (fun (name : Core.Grammar.Name.Child.t) ->
+                       let named = Core.Grammar.Name.Child.to_string name in
+                       match binder_token prod name with
+                       | None ->
+                         Law.fail
+                           "(l) %s: the binder %s.%s does not hold a single token"
+                           e.name
                            node
-                           named
-                           (Treesitter.Node.of_token
-                              (Core.Grammar.Name.Token.of_string token))
-                       ])
-                  (Core.Grammar.Name.Child.Set.elements prod.binders)
-              in
-              scope @ definitions)
+                           named;
+                         []
+                       | Some token ->
+                         [ Printf.sprintf
+                             "(%s %s: (%s) @local.definition)"
+                             node
+                             named
+                             (Treesitter.Node.of_token
+                                (Core.Grammar.Name.Token.of_string token))
+                         ])
+                    (Core.Grammar.Name.Child.Set.elements prod.binders)
+                in
+                scope @ definitions))
            Core.Grammar.(e.grammar.productions)
        in
        let written =

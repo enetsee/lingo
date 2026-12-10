@@ -1,6 +1,7 @@
 open StdLabels
 module Js = Js
 module Node = Node
+module Reach = Reach
 module Grammar_js = Grammar_js
 module Queries = Queries
 module Check = Check
@@ -46,8 +47,11 @@ let word_token (facts : Core.Facts.t) : Core.Token.def option =
   match keywords with
   | [] -> None
   | keywords ->
+    let reach = Reach.of_facts facts in
     let holds_them_all (token : Core.Token.def) : bool =
-      (not (Core.Token.is_trivia token)) && List.for_all keywords ~f:(matches token)
+      (not (Core.Token.is_trivia token))
+      && Reach.kind reach token.kind
+      && List.for_all keywords ~f:(matches token)
     in
     (match List.filter tokens ~f:holds_them_all with
      | [ only ] -> Some only

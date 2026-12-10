@@ -372,9 +372,13 @@ let is_named_trivia (token : Core.Token.def) : bool =
 ;;
 
 let token_rules (facts : Core.Facts.t) : (string * Js.t) list =
+  let reach = Reach.of_facts facts in
   Array.to_list Core.Facts.(facts.tokens)
   |> List.filter_map ~f:(fun (token : Core.Token.def) ->
-    if is_pattern token && ((not (Core.Token.is_trivia token)) || is_named_trivia token)
+    if
+      is_pattern token
+      && Reach.kind reach token.kind
+      && ((not (Core.Token.is_trivia token)) || is_named_trivia token)
     then Some (Node.of_token token.name, regex_of token)
     else None)
 ;;
@@ -401,15 +405,21 @@ let referenced (facts : Core.Facts.t) (id : Core.Rule.id) : bool =
 (* The one rule tree-sitter lets match nothing is the rule it starts at, and
    only where no other rule refers to it. *)
 let starts_empty (facts : Core.Facts.t) (id : Core.Rule.id) : bool =
-  match Core.Facts.(facts.roots) with
-  | [ only ] -> only = id && not (referenced facts id)
-  | [] | _ :: _ :: _ -> false
+  Reach.file_root facts = Some id && not (referenced facts id)
+;;
+
+let made_up_start (facts : Core.Facts.t) : bool =
+  match Reach.file_root facts with
+  | Some root -> Core.Facts.is_nullable facts root && not (starts_empty facts root)
+  | None -> false
 ;;
 
 let rule_entries (facts : Core.Facts.t) ~(uses : (string, unit) Hashtbl.t)
   : (string * Js.t) list
   =
+  let reach = Reach.of_facts facts in
   Array.to_list Core.Facts.(facts.rules)
+  |> List.filter ~f:(fun (rule : Core.Rule.def) -> Reach.rule reach rule.id)
   |> List.concat_map ~f:(fun (rule : Core.Rule.def) ->
     match rule.origin with
     | Core.Rule.User ->
@@ -435,37 +445,22 @@ let rule_entries (facts : Core.Facts.t) ~(uses : (string, unit) Hashtbl.t)
 
 (* The root goes first: tree-sitter parses from the first rule in the map.
 
-   A grammar may declare several, and tree-sitter takes one, so the rest are
-   gathered under a rule made up for the purpose. A lone root that may be
-   empty and that another rule refers to goes under one as well: it is
-   written in the form that takes a token, and the made-up rule is the one
-   that may match nothing. This backend invents a node nowhere else. *)
+   A root that may be empty and that another rule refers to is written in
+   the form that takes a token. A rule made up for the purpose goes in front
+   of it, and that one may match nothing. This backend invents a node nowhere
+   else. *)
 let ordered (facts : Core.Facts.t) (entries : (string * Js.t) list) : (string * Js.t) list
   =
-  let name_of (id : Core.Rule.id) : string =
-    Node.of_rule (Core.Facts.rule facts id).name
-  in
-  let gathered (roots : Core.Rule.id list) : (string * Js.t) list =
-    let any =
-      match List.map roots ~f:(fun id -> Js.atom ("$." ^ name_of id)) with
-      | [ one ] -> one
-      | many -> Js.call "choice" many
-    in
-    let start =
-      if List.exists roots ~f:(Core.Facts.is_nullable facts)
-      then Js.call "optional" [ any ]
-      else any
-    in
-    (Node.start, start) :: entries
-  in
-  match Core.Facts.(facts.roots) with
-  | [] -> entries
-  | [ only ] when starts_empty facts only || not (Core.Facts.is_nullable facts only) ->
-    let key = name_of only in
+  match Reach.file_root facts with
+  | None -> entries
+  | Some root when made_up_start facts ->
+    let name = Node.of_rule (Core.Facts.rule facts root).name in
+    (Node.start, Js.call "optional" [ Js.atom ("$." ^ name) ]) :: entries
+  | Some root ->
+    let key = Node.of_rule (Core.Facts.rule facts root).name in
     (match List.assoc_opt key entries with
      | None -> entries
      | Some js -> (key, js) :: List.filter entries ~f:(fun (k, _) -> k <> key))
-  | roots -> gathered roots
 ;;
 
 let helpers =

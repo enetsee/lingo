@@ -62,56 +62,6 @@ let quote (text : string) : string =
   Buffer.contents buf
 ;;
 
-(* Every kind the emitted grammar can match.
-
-   A token can be declared and never reach the structure: a resync anchor is
-   one, because it says where recovery stops rather than what a production
-   holds, and recovery is the half tree-sitter does not take. A query naming
-   a literal the grammar never produces is dead text in a file people read. *)
-let matched_kinds (facts : Core.Facts.t) : Core.Kind.Set.t =
-  let seen = ref Core.Kind.Set.empty in
-  let note (kind : Core.Kind.t) : unit = seen := Core.Kind.Set.add kind !seen in
-  let note_all (kinds : Core.Kind.t array) : unit = Array.iter kinds ~f:note in
-  Array.iter
-    Core.Facts.(facts.tokens)
-    ~f:(fun (token : Core.Token.def) ->
-      if Core.Token.is_trivia token then note token.kind);
-  Array.iter
-    Core.Facts.(facts.rules)
-    ~f:(fun (rule : Core.Rule.def) ->
-      (match rule.frame with
-       | Core.Rule.Delimited { open_; close; sep; _ } ->
-         note open_;
-         note close;
-         (match sep with
-          | Some { sep_tok; _ } -> note sep_tok
-          | None -> ())
-       | Core.Rule.Separated { sep_tok; _ } -> note sep_tok
-       | Core.Rule.Plain | Core.Rule.Committed _ -> ());
-      Array.iter rule.children ~f:(fun (child : Core.Rule.child) -> note_all child.alts));
-  Array.iter
-    Core.Facts.(facts.blocks)
-    ~f:(fun (block : Core.Block.def) ->
-      note_all block.atoms;
-      Array.iter block.prefix ~f:(fun (op : Core.Block.op) -> note op.op_kind);
-      Array.iter block.infix ~f:(fun (op : Core.Block.op) -> note op.op_kind);
-      Array.iter block.postfix ~f:(fun (postfix : Core.Block.postfix) ->
-        note postfix.p_lead;
-        match postfix.p_body with
-        | Core.Block.Nothing -> ()
-        | Core.Block.Then kinds -> note_all kinds
-        | Core.Block.Enclosed { close; content } ->
-          note close;
-          (match content with
-           | Core.Block.One kinds -> note_all kinds
-           | Core.Block.Many { elem; sep } ->
-             note_all elem;
-             (match sep with
-              | Some { sep_tok; _ } -> note sep_tok
-              | None -> ()))));
-  !seen
-;;
-
 (* A literal token is an anonymous node, named in a query by its own text.
    Everything else is a named node, named by its rule. *)
 let pattern_for (facts : Core.Facts.t) (kind : Core.Kind.t) : string option =
@@ -132,9 +82,13 @@ let single (child : Core.Rule.child) : Core.Kind.t option =
   | _ -> None
 ;;
 
-let is_emitted (rule : Core.Rule.def) : bool =
-  match rule.origin with
-  | Core.Rule.User | Core.Rule.Pratt_block | Core.Rule.Pratt_role _ -> true
+(* A token can be declared and never reach the structure: a resync anchor is
+   one, because it says where recovery stops rather than what a production
+   holds, and recovery is the half tree-sitter does not take. A rule can be a
+   root that no file reaches. A query naming either does not load. *)
+let is_emitted (facts : Core.Facts.t) : Core.Rule.def -> bool =
+  let reach = Reach.of_facts facts in
+  fun (rule : Core.Rule.def) -> Reach.rule reach rule.id
 ;;
 
 (* -- highlights.scm -------------------------------------------------------- *)
@@ -147,7 +101,7 @@ let is_emitted (rule : Core.Rule.def) : bool =
    position into a regex. *)
 let position_patterns (facts : Core.Facts.t) (scopes : Scopes.t) : string list =
   Array.to_list Core.Facts.(facts.rules)
-  |> List.filter ~f:is_emitted
+  |> List.filter ~f:(is_emitted facts)
   |> List.concat_map ~f:(fun (rule : Core.Rule.def) ->
     List.init ~len:(Array.length rule.children) ~f:(fun index -> index)
     |> List.filter_map ~f:(fun index ->
@@ -176,7 +130,7 @@ let position_patterns (facts : Core.Facts.t) (scopes : Scopes.t) : string list =
 (* A capture on a whole node, where the author scoped the rule itself. *)
 let rule_patterns (facts : Core.Facts.t) (scopes : Scopes.t) : string list =
   Array.to_list Core.Facts.(facts.rules)
-  |> List.filter ~f:is_emitted
+  |> List.filter ~f:(is_emitted facts)
   |> List.filter_map ~f:(fun (rule : Core.Rule.def) ->
     match Scopes.rule scopes rule.id with
     | None -> None
@@ -189,9 +143,9 @@ let rule_patterns (facts : Core.Facts.t) (scopes : Scopes.t) : string list =
 (* The catch-alls: what a token is called wherever nothing more specific
    applies. *)
 let token_patterns (facts : Core.Facts.t) (scopes : Scopes.t) : string list =
-  let matched = matched_kinds facts in
+  let reach = Reach.of_facts facts in
   Array.to_list Core.Facts.(facts.tokens)
-  |> List.filter ~f:(fun (token : Core.Token.def) -> Core.Kind.Set.mem matched token.kind)
+  |> List.filter ~f:(fun (token : Core.Token.def) -> Reach.kind reach token.kind)
   |> List.filter_map ~f:(fun (token : Core.Token.def) ->
     match Scopes.token scopes token.id with
     | None -> None
@@ -230,7 +184,7 @@ let highlights (scopes : Scopes.t) : string =
 
 let scope_patterns (facts : Core.Facts.t) : string list =
   Array.to_list Core.Facts.(facts.rules)
-  |> List.filter ~f:is_emitted
+  |> List.filter ~f:(is_emitted facts)
   |> List.filter_map ~f:(fun (rule : Core.Rule.def) ->
     if rule.opens_scope
     then Some (Printf.sprintf "(%s) @local.scope" (Node.of_rule rule.name))
@@ -239,7 +193,7 @@ let scope_patterns (facts : Core.Facts.t) : string list =
 
 let definition_patterns (facts : Core.Facts.t) : string list =
   Array.to_list Core.Facts.(facts.rules)
-  |> List.filter ~f:is_emitted
+  |> List.filter ~f:(is_emitted facts)
   |> List.concat_map ~f:(fun (rule : Core.Rule.def) ->
     Array.to_list rule.binders
     |> List.filter_map ~f:(fun (index : int) ->
@@ -286,7 +240,7 @@ let folds (scopes : Scopes.t) : string =
   let facts = Scopes.facts scopes in
   let regions =
     Array.to_list Core.Facts.(facts.rules)
-    |> List.filter ~f:is_emitted
+    |> List.filter ~f:(is_emitted facts)
     |> List.filter_map ~f:(fun (rule : Core.Rule.def) ->
       match rule.frame with
       | Core.Rule.Delimited _ ->

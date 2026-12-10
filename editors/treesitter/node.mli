@@ -24,6 +24,6 @@ val of_token : Core.Grammar.Name.Token.t -> string
     an author scopes that one. *)
 val dispatch : Core.Grammar.Name.Rule.t -> string
 
-(** The rule tree-sitter starts at, where the grammar declares more than one
-    root and one has to be made up. *)
+(** The rule tree-sitter starts at, where one has to be made up; see
+    {!Grammar_js.made_up_start}. *)
 val start : string

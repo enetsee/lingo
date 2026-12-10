@@ -77,9 +77,9 @@ let check_nodes (facts : Core.Facts.t) : problem list =
                  (Core.Grammar.Name.Token.to_string token.name) )
          | _ -> None))
     @
-    match Core.Facts.(facts.roots) with
-    | [] | [ _ ] -> []
-    | _ -> [ Node.start, "the rule made up to choose between the grammar's roots" ]
+    if Grammar_js.made_up_start facts
+    then [ Node.start, "the rule made up to start a file that may be empty" ]
+    else []
   in
   let by_node = Hashtbl.create 64 in
   List.iter claimed ~f:(fun (node, source) ->

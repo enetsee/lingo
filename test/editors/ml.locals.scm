@@ -9,7 +9,6 @@
 (let_decl) @local.scope
 
 ; a child position that introduces a name
-(val_decl name: (ident) @local.definition)
 (type_decl name: (ident) @local.definition)
 (data_decl name: (ident) @local.definition)
 (ctor name: (ident) @local.definition)

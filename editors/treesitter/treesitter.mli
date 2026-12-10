@@ -41,6 +41,7 @@
 
 module Js = Js
 module Node = Node
+module Reach = Reach
 module Grammar_js = Grammar_js
 module Queries = Queries
 module Check = Check

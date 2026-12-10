@@ -12,7 +12,5 @@ let of_token (name : Core.Grammar.Name.Token.t) : string =
 
 let dispatch (name : Core.Grammar.Name.Rule.t) : string = "_" ^ of_rule name
 
-(* tree-sitter parses from the first rule in the map, so a grammar with
-   several roots needs one made up to choose between them. Hand-written
-   grammars call it [source_file]. *)
+(* Hand-written grammars call the rule they start at [source_file]. *)
 let start = "source_file"
