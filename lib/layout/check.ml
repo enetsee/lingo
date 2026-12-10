@@ -17,7 +17,6 @@ type problem =
       { at : string
       ; kinds : int list
       }
-  | Lead_slot_breaks of { at : string }
   | Single_slot_between of { at : string }
   | Empty_break of
       { at : string
@@ -50,7 +49,6 @@ let pp_problem (ppf : Format.formatter) (p : problem) : unit =
       at
       (fun ppf ks -> List.iter ks ~f:(fun k -> Format.fprintf ppf " %d" k))
       kinds
-  | Lead_slot_breaks { at } -> Format.fprintf ppf "%s: the first slot names a break" at
   | Single_slot_between { at } ->
     Format.fprintf ppf "%s: a slot holding one child names a break between two" at
   | Empty_break { at; lines } ->
@@ -74,7 +72,7 @@ let run (l : Ir.Layout.t) =
   let brk ~at (b : Ir.Layout.break) =
     match b with
     | Hard n when n < 1 -> report (Empty_break { at; lines = n })
-    | Hard _ | Fit | Flat -> ()
+    | Hard _ | Fit | Fill | Flat -> ()
   in
   Array.iteri l.of_kind ~f:(fun k id ->
     let at = Printf.sprintf "kind %d" k in
@@ -111,7 +109,6 @@ let run (l : Ir.Layout.t) =
       brk ~at s.before;
       brk ~at s.between;
       brk ~at s.after;
-      if j = 0 && s.before <> Flat then report (Lead_slot_breaks { at });
       if (not s.repeats) && s.between <> s.before then report (Single_slot_between { at });
       if s.handed
       then (

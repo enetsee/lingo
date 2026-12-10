@@ -5,6 +5,7 @@ type lines = int
 type break_style =
   | Never
   | Fit
+  | Fill
   | Always of lines
 
 let always (n : int) : break_style =

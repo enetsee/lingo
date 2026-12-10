@@ -1389,7 +1389,7 @@ let root_items (f : Core.Facts.t) : (Core.Rule.def * int * string) list =
           let gap (b : Core.Grammar.break_style) : string =
             match b with
             | Core.Grammar.Always lines -> String.make (max 1 (lines :> int)) '\n'
-            | Core.Grammar.Fit -> "\n"
+            | Core.Grammar.Fit | Core.Grammar.Fill -> "\n"
             | Core.Grammar.Never -> " "
           in
           match c.modifier with

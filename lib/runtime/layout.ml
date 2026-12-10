@@ -6,6 +6,7 @@ let empty = Handsome.Utf8.empty
 type break = Ir.Layout.break =
   | Flat
   | Fit
+  | Fill
   | Hard of int
 
 type optional_sep = Ir.Layout.optional_sep =
@@ -189,11 +190,15 @@ let start =
   }
 ;;
 
+(* A [Fit] boundary ends the line wherever its rule's group does, and a
+   [Fill] one only where what follows it does not fit, so [Fit] is the
+   stronger of the two. *)
 let stronger (a : Ir.Layout.break) (b : Ir.Layout.break) : Ir.Layout.break =
   match a, b with
   | Hard m, Hard n -> Hard (Int.max m n)
   | (Hard _ as h), _ | _, (Hard _ as h) -> h
   | Fit, _ | _, Fit -> Fit
+  | Fill, _ | _, Fill -> Fill
   | Flat, Flat -> Flat
 ;;
 
@@ -378,12 +383,13 @@ let glue (e : env) (st : state) (w : Written.t) : Ir.Kind.t Handsome.Utf8.t * st
          | None ->
            say e "join-none";
            st.brk, false)
-      | Flat | Fit ->
+      | Flat | Fit | Fill ->
         (match flat () with
          | Some blank ->
            (match st.brk with
             | Fit when apart "\n" -> Fit, blank
-            | Flat | Fit | Hard _ -> Flat, blank)
+            | Fill when apart "\n" -> Fill, blank
+            | Flat | Fit | Fill | Hard _ -> Flat, blank)
          | None ->
            say e (if apart "\n" then "join-newline" else "join-none");
            Hard 1, false)
@@ -395,6 +401,9 @@ let glue (e : env) (st : state) (w : Written.t) : Ir.Kind.t Handsome.Utf8.t * st
         breaks n, true, true
       | Fit ->
         say e "break-fit";
+        (if blank then Handsome.Utf8.line else Handsome.Utf8.softline), blank, false
+      | Fill ->
+        say e "break-fill";
         (if blank then Handsome.Utf8.line else Handsome.Utf8.softline), blank, false
       | Flat ->
         say e "break-flat";
@@ -657,7 +666,7 @@ let entries
         | Hard n when !nls >= 2 && inside ->
           say e "blank-kept";
           Hard (Int.max n 2)
-        | Flat | Fit | Hard _ -> b
+        | Flat | Fit | Fill | Hard _ -> b
       in
       (* The break the rule declares here, whatever the source had. *)
       let declared : Ir.Layout.break =
@@ -695,7 +704,7 @@ let entries
           else (
             (match !after with
              | Flat -> ()
-             | Fit | Hard _ -> say e "break-after");
+             | Fit | Fill | Hard _ -> say e "break-after");
             stronger r.slots.(!prev_slot).before !after)
       in
       let before : Ir.Layout.break =
@@ -745,7 +754,7 @@ let entries
           say e "hard-nested";
           false
         | Hard _ -> true
-        | Flat | Fit -> false
+        | Flat | Fit | Fill -> false
       in
       let joins = role = Filled && r.slots.(!prev_slot).together in
       let inside =
@@ -774,7 +783,7 @@ let entries
     else (
       match it.before with
       | Hard _ -> es.(i) <- { it with starts_line = !follows }
-      | Flat | Fit -> ())
+      | Flat | Fit | Fill -> ())
   done;
   let index (es : entry array) role =
     let n = Array.length es in
@@ -867,26 +876,49 @@ let rec walk (e : env) (es : entry array) (i : int) (stop : int) (st : state) =
   if i >= stop
   then empty, empty, st
   else (
+    let lead, d, st = step e es.(i) st in
+    let rest, st = walk_on e es (i + 1) stop st in
+    lead, d ^^ rest, st)
+
+(* The children after the first, each behind its glue. A child behind a [Fill]
+   boundary takes a group of its own with that glue, so the boundary ends the
+   line where the child does not fit and nowhere else. The group yields, and
+   since it starts with its break, a group before it counts none of it. *)
+and walk_on (e : env) (es : entry array) (i : int) (stop : int) (st : state) =
+  if i >= stop
+  then empty, st
+  else (
     let it = es.(i) in
-    (* The break this boundary carries, and what stood before it. A child that
-       writes nothing had no boundary in front of it, so the request goes back:
-       carried on, it would reach a token in some other frame and break a
-       boundary outside that frame. *)
-    let stood = st.brk
-    and stood_gap = st.gap in
-    let st = { st with brk = stronger st.brk it.before } in
-    let st =
-      match it.gap with
-      | Some _ as g -> { st with gap = g }
-      | None -> st
-    in
-    let lead, d, st =
-      match it.head with
-      | None -> child e it ~stood ~stood_gap st
-      | Some h -> headed e it h ~stood ~stood_gap st
-    in
-    let l, rest, st = walk e es (i + 1) stop st in
-    lead, d ^^ l ^^ rest, st)
+    let lead, d, st = step e it st in
+    let rest, st = walk_on e es (i + 1) stop st in
+    filling e it (lead ^^ d) ^^ rest, st)
+
+and filling (e : env) (it : entry) (d : Ir.Kind.t Handsome.Utf8.t)
+  : Ir.Kind.t Handsome.Utf8.t
+  =
+  match it.before with
+  | Fill ->
+    say e "filled";
+    Handsome.Utf8.group ~yields:true d
+  | Flat | Fit | Hard _ -> d
+
+(* One child and the glue in front of it. *)
+and step (e : env) (it : entry) (st : state) =
+  (* The break this boundary carries, and what stood before it. A child that
+     writes nothing had no boundary in front of it, so the request goes back:
+     carried on, it would reach a token in some other frame and break a
+     boundary outside that frame. *)
+  let stood = st.brk
+  and stood_gap = st.gap in
+  let st = { st with brk = stronger st.brk it.before } in
+  let st =
+    match it.gap with
+    | Some _ as g -> { st with gap = g }
+    | None -> st
+  in
+  match it.head with
+  | None -> child e it ~stood ~stood_gap st
+  | Some h -> headed e it h ~stood ~stood_gap st
 
 (* [split env es i stop ~nest] is {!walk} over a plain rule's children.
 
@@ -930,7 +962,10 @@ let rec walk (e : env) (es : entry array) (i : int) (stop : int) (st : state) =
    breaks with the brackets around it.
 
    A delimited or separated body keeps one group, so a list breaks all its
-   separators or none. *)
+   separators or none.
+
+   A [Fill] gap closes the groups so far like any gap, and then takes a group
+   of its own with the child behind it; see {!filling}. *)
 and split
       (e : env)
       (es : entry array)
@@ -983,13 +1018,20 @@ and split
           ~yields:false
           empty
           after
-      else
-        go
-          (i + 1)
-          ~out
-          ~yields:(yields || (after.yields && it.before = Ir.Layout.Flat))
-          (group ~yields acc ^^ gap ^^ from_line d)
-          after)
+      else (
+        let onward = yields || (after.yields && it.before = Ir.Layout.Flat) in
+        match it.before with
+        | Fill ->
+          (* The rule can end the line here whatever else it does, so what
+             stands before it counts it no further. *)
+          go
+            (i + 1)
+            ~out
+            ~yields:true
+            (group ~yields acc ^^ filling e it (gap ^^ from_line d))
+            after
+        | Flat | Fit | Hard _ ->
+          go (i + 1) ~out ~yields:onward (group ~yields acc ^^ gap ^^ from_line d) after))
   in
   if i >= stop
   then empty, empty, st
@@ -1446,11 +1488,12 @@ and node
     (* A delimited rule breaks after its opener, so it yields whatever it
        holds. A plain rule yields where {!split} marked its groups, and the
        state holds that once the children are folded. A separated list has no
-       opener to end the line on. *)
+       opener to end the line on, and yields only where its elements fill:
+       then its first separator is where it can end the line. *)
     let yields (folded : state) : bool =
       match r.frame with
       | Delimited _ -> true
-      | Separated _ -> false
+      | Separated _ -> between_elements r = Fill
       | Plain ->
         if folded.yields then say e "yields";
         folded.yields

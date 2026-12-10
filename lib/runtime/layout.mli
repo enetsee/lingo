@@ -83,6 +83,7 @@
 type break = Ir.Layout.break =
   | Flat
   | Fit
+  | Fill
   | Hard of int
 
 type optional_sep = Ir.Layout.optional_sep =
@@ -187,7 +188,15 @@ type t = Ir.Layout.t =
     separator is the pair's own, the two are one group already. Where the list
     is a rule of its own, the pair's slot is {!Ir.Layout.slot.handed}: the
     list is laid out with no group of its own, and goes one element to a line
-    where the pair opens. test/units/enclosed.ml holds these. *)
+    where the pair opens. test/units/enclosed.ml holds these.
+
+    A [Fill] boundary is a group of its own, holding the boundary and the child
+    behind it, and it yields. It starts with its break, so what stands before
+    it counts none of it, and it ends the line only where its child and what
+    follows up to the next break do not fit. A list whose boundaries fill
+    therefore fills each line before the next. A rule that may end the line
+    at a [Fill] boundary yields from there, and so does a separated list whose
+    elements fill. test/units/fills.ml holds these. *)
 val fit : Handsome.fit
 
 (** The document, with each token's kind on it. A caller folding the rendered

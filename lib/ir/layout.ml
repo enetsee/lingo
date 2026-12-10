@@ -1,6 +1,7 @@
 type break =
   | Flat
   | Fit
+  | Fill
   | Hard of int
 
 type optional_sep =

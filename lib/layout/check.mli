@@ -27,10 +27,6 @@ type problem =
       }
   (** A slot's kinds are not ascending, or one repeats. The printed form
           follows from the order, so this is what keeps it canonical. *)
-  | Lead_slot_breaks of { at : string }
-  (** The first slot names a break at a boundary that is not there. Nothing of
-          the rule precedes its first child, so that boundary can only stand for
-          the caller's. *)
   | Single_slot_between of { at : string }
   (** A slot that holds one child names a break for the boundary between
           two of them. No child pair can reach it, so the two spellings of one

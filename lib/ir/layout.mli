@@ -33,6 +33,10 @@
 type break =
   | Flat (** The line does not end here. *)
   | Fit (** It ends here when what follows does not fit. *)
+  | Fill
+  (** It ends here when what follows, up to the next boundary that may end
+          the line, does not fit. Every [Fit] boundary of a rule ends the line
+          together, and a [Fill] boundary ends it alone. *)
   | Hard of int
 
 (** What a body does about a separator at one of its ends: in front of the
@@ -104,7 +108,10 @@ type frame =
 type slot =
   { kinds : Kind.t array (** What may fill it. *)
   ; repeats : bool (** Whether it takes more than one child. *)
-  ; before : break (** At the boundary in front of the slot's first child. *)
+  ; before : break
+    (** At the boundary in front of the slot's first child. In front of the
+          rule's first child that boundary is the caller's, and the caller's
+          break there takes the stronger of its own and this one. *)
   ; between : break (** At the boundary between two children of the slot. *)
   ; after : break
     (** At the boundary behind the slot's last child, where a child of a

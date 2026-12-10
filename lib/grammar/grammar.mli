@@ -25,6 +25,13 @@ type lines = private int
 type break_style =
   | Never (** A space. The boundary never becomes a line break. *)
   | Fit (** A line break where the line does not fit, and a space where it does. *)
+  | Fill
+  (** A line break where what follows it, up to the next boundary that may
+          break, does not fit on the line, and a space where it does. Each
+          boundary decides on its own, so a list between two of them fills
+          each line before it starts the next, as prose does. Where every
+          [Fit] boundary of a production breaks together, a [Fill] boundary
+          breaks alone. *)
   | Always of lines (** That many line breaks, whatever fits. *)
 
 (** How many times a child occurs.
@@ -93,10 +100,13 @@ type child_parse = { recover_to : Name.Token.t list option }
 type child =
   { name : Name.Child.t
   ; c_break : break_style
-    (** The boundary in front of this child. On the first child that is the
-          boundary against whatever encloses the children: the opener of a
-          frame, and the one a child recovery put where no slot admits it
-          takes. *)
+    (** The boundary in front of this child. On the first child of a matched
+          pair that is the boundary behind the opener. On the first child of
+          any other production an [Always] break starts a line in front of the
+          production, whatever its parent declares there, and [Never] and [Fit]
+          leave that boundary to the parent. On the first child it is also the
+          boundary a child takes where recovery put it and no slot admits
+          it. *)
   ; c_after : break_style
     (** The boundary behind this child, where a later child of the production
           follows it. That boundary takes the stronger of this and the later

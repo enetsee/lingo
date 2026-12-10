@@ -143,7 +143,7 @@
   (rule 0 File 0
     (frame plain)
     (body (hard 1)) (inner (hard 1)) (indent 0)
-    (slot (kinds 1) repeats (before flat) (between (hard 2)))
+    (slot (kinds 1) repeats (before (hard 1)) (between (hard 2)))
   )
   (rule 1 Item 1
     (frame plain)

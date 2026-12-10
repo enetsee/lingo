@@ -110,8 +110,11 @@ let grammar : t =
       ]
     |> with_committed
   in
+  (* The columns fill each line before the next, as a hand-written query
+     lists them. *)
   let column_list =
-    prod "ColumnList" [ child_rep1 "col" (Rule "Column") ] |> with_separator ~sep:"comma"
+    prod "ColumnList" [ child_rep1 ~between:Fill "col" (Rule "Column") ]
+    |> with_separator ~sep:"comma"
   in
   let column =
     prod "Column" [ child_req "value" (Rule "Expr"); child_opt "alias" (Rule "Alias") ]

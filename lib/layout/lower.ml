@@ -6,6 +6,7 @@ let break (style : Grammar.break_style) : Ir.Layout.break =
   match style with
   | Never -> Flat
   | Fit -> Fit
+  | Fill -> Fill
   | Always n -> Hard (n :> int)
 ;;
 
@@ -147,15 +148,26 @@ let block_of (f : Core.Facts.t) (r : Core.Rule.def) =
 (* The boundary in front of each slot, and the one between two children of a
    slot that takes more than one. Each comes off the child that declares it.
 
-   Slot zero describes a boundary that is not there: nothing of this rule
-   precedes its first child. It reads [Flat] so the caller's boundary stands,
-   and the break the first child declares is read as the rule's [body] and
-   [inner] instead. *)
+   Nothing of this rule precedes its first child, so the boundary in front of
+   slot zero is the caller's, and the caller's break there takes the stronger
+   of its own and this one. A rule whose first child breaks hard then starts a
+   line wherever it stands. [Fit] is every child's default, so a first child
+   that says it has asked for nothing, and the caller's break stands. In a
+   matched pair the first child stands behind the opener instead, and that
+   boundary is the rule's [inner]. *)
 let slots (expand : (Ir.Kind.t, Ir.Kind.t list) Hashtbl.t) (r : Core.Rule.def)
   : Ir.Layout.slot array
   =
   Array.mapi r.children ~f:(fun i (c : Core.Rule.child) ->
-    let before = if i = 0 then Ir.Layout.Flat else break c.c_break in
+    let before =
+      match i, r.frame, break c.c_break with
+      | ( 0
+        , (Core.Rule.Plain | Core.Rule.Committed _ | Core.Rule.Separated _)
+        , (Hard _ as hard) ) -> hard
+      | 0, _, (Ir.Layout.Flat | Ir.Layout.Fit | Ir.Layout.Fill | Ir.Layout.Hard _) ->
+        Ir.Layout.Flat
+      | _, _, declared -> declared
+    in
     { Ir.Layout.kinds = kinds_of expand c
     ; repeats = repeats c.modifier
     ; before

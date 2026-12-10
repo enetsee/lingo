@@ -300,6 +300,8 @@ let steps =
   ; "join-newline"
   ; "break-flat"
   ; "break-fit"
+  ; "break-fill"
+  ; "filled"
   ; "break-hard"
   ; "held-same"
   ; "held-line"
@@ -823,16 +825,6 @@ let variants (l : Ir.Layout.t)
               (map_rule l i ~f:(fun r ->
                  map_slot r j ~f:(fun s -> { s with after = Ir.Layout.Hard 0 })))
               is_empty_break;
-            if j = 0 && s.before = Ir.Layout.Flat
-            then
-              add
-                (at ^ " lead break")
-                (map_rule l i ~f:(fun r ->
-                   map_slot r j ~f:(fun s -> { s with before = Ir.Layout.Fit })))
-                (fun p ->
-                   match p with
-                   | Layout.Check.Lead_slot_breaks _ -> true
-                   | _ -> false);
             if (not s.repeats) && s.between = s.before && s.before <> Ir.Layout.Fit
             then
               add

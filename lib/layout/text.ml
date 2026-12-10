@@ -6,6 +6,7 @@ let break (ppf : Format.formatter) (b : Ir.Layout.break) : unit =
   match b with
   | Flat -> Format.pp_print_string ppf "flat"
   | Fit -> Format.pp_print_string ppf "fit"
+  | Fill -> Format.pp_print_string ppf "fill"
   | Hard n -> Format.fprintf ppf "(hard %d)" n
 ;;
 
@@ -69,7 +70,7 @@ let token (ppf : Format.formatter) (k : int) (t : Ir.Layout.token) : unit =
 let after (ppf : Format.formatter) (b : Ir.Layout.break) : unit =
   match b with
   | Flat -> ()
-  | Fit | Hard _ -> Format.fprintf ppf " (after %a)" break b
+  | Fit | Fill | Hard _ -> Format.fprintf ppf " (after %a)" break b
 ;;
 
 let slot (ppf : Format.formatter) (s : Ir.Layout.slot) : unit =

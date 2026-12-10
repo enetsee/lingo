@@ -18,6 +18,7 @@ let break (b : Ir.Layout.break) : Emit.expr =
   match b with
   | Flat -> ctor "Flat" []
   | Fit -> ctor "Fit" []
+  | Fill -> ctor "Fill" []
   | Hard lines -> ctor "Hard" [ Emit.eint lines ]
 ;;
 
