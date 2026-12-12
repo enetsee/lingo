@@ -52,13 +52,10 @@ let arity (shape : Stage.shape) (acc : Error.t list) : Error.t list =
          :: acc))
 ;;
 
-(* The accessor for a required or optional child works in two steps. It
-   filters the child nodes by kind, then picks one by a fixed occurrence
-   rank. So it needs the run-time sequence of same-kind nodes to line up
-   with that rank.
-
-   Four shapes put the sequence and the rank out of step. Each returns the
-   wrong node on a clean parse, with no diagnostic. *)
+(* The accessors read a node's children by walking its slots in order. Each
+   child goes in the first slot, from the last one filled, that admits its
+   kind. The checks below refuse shapes where children of one kind could
+   land in a slot that was not the one the parser filled. *)
 let view_hazards (shape : Stage.shape) (acc : Error.t list) : Error.t list =
   let tbl = shape.names.kinds in
   Array.fold_left shape.rules ~init:acc ~f:(fun acc (rule_def : Rule.def) ->
@@ -101,16 +98,34 @@ let view_hazards (shape : Stage.shape) (acc : Error.t list) : Error.t list =
                  :: acc
                else acc
              in
-             (* Where every slot is required, all of them are present on a clean parse.
-                The two ranks then agree. *)
-             let earlier_shadows =
-               match List.rev singles with
-               | [] | [ _ ] -> false
-               | _last :: earlier ->
-                 List.exists
-                   ~f:(fun (_, (c : Rule.child)) -> c.modifier = Grammar.Zero_or_one)
-                   earlier
+             (* The walk puts a node in the first slot from the last one it
+                filled that admits its kind. An optional slot that was left
+                empty still admits the node of a later slot of its kind, so
+                the walk needs some node between them to take it past.
+
+                A required child between them gives one. The parser skips the
+                optional slot only on a token that cannot start it, and so
+                cannot start the later slot either. To reach the later slot
+                it has to move, and between the two it moves only by taking
+                the required child: a token, or a node, or for a rule it
+                could not find a placeholder. A required token it could not
+                find leaves no node, but the parser has not moved, so the
+                later slot stays empty as well. Each way, the walk is past
+                the optional slot before the later node comes. *)
+             let required_between (i : int) (j : int) : bool =
+               List.exists
+                 ~f:(fun (k, (c : Rule.child)) ->
+                   i < k && k < j && c.modifier = Grammar.Exactly_one)
+                 indexed
              in
+             let rec earlier_shadows (l : (int * Rule.child) list) : bool =
+               match l with
+               | [] | [ _ ] -> false
+               | (i, (c : Rule.child)) :: ((j, _) :: _ as rest) ->
+                 (c.modifier = Grammar.Zero_or_one && not (required_between i j))
+                 || earlier_shadows rest
+             in
+             let earlier_shadows = earlier_shadows singles in
              if earlier_shadows
              then
                Error.make

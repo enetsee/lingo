@@ -386,14 +386,14 @@ let repeated_vs_single_kinds =
 ;;
 
 let ambiguous_same_kind_child =
-  (* Same bucket, no repeated child, and the earlier single is optional.
-     Where it is absent the later accessor's rank points at the wrong
-     node. *)
+  (* Same bucket, no repeated child, the earlier single is optional, and what
+     stands between them repeats. Nothing required comes between [a] and
+     [b], so nothing takes the walk past [a]. *)
   only
     [ prod
         "Root"
         [ child_opt "a" (Token "ta")
-        ; child_req "x" (Token "tb")
+        ; child_rep1 "x" (Token "tb")
         ; child_req "b" (Token "ta")
         ]
     ]

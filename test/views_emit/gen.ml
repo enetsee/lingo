@@ -36,6 +36,7 @@ let grammars : (string * Core.Grammar.t) list =
   ; "ml", Lingo_grammars.Ml_grammar.grammar
   ; "nested", Nested_grammar.grammar
   ; "ties", Ties_grammar.grammar
+  ; "twins", Twins_grammar.grammar
   ]
 ;;
 

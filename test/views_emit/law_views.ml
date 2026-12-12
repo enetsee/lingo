@@ -12,8 +12,11 @@
           manifest entry in the scope it lands in, and so is every accessor
           of a production's module. A name the manifest does not list is a
           name no collision check has seen.
+      (f) Where an optional child shares its kind with a later one, and a
+          required child stands between them, each node of that kind is in
+          the slot the parser filled, on broken input as well.
 
-      Mechanism. Fourteen grammars, and three corpora over each: the inputs in
+      Mechanism. Fifteen grammars, and three corpora over each: the inputs in
       test/inputs, [Sweep]'s damaged copies of them, and draws from the
       grammar. The interpreter parses each one, and every node the result
       holds is walked by the emitted [Slots.slots].
@@ -32,6 +35,17 @@
       test/views_emit/nested is the fourteenth, and it is here for the views
       alone. Its block has no token atom, so no base node, and one child's
       variant holds a block's position as an arm. No other grammar has either.
+
+      test/views_emit/twins is the fifteenth, and it is here for part (f).
+      Its two argument lists are one kind, so its tree does not say which slot
+      the parser filled. Its [marked] twin makes them two rules of one body.
+      The parser takes the same steps over both, and the twin's tree says
+      which. Part (f) reads both parses of every input, and of
+      [Twins_grammar.draw]'s strings as well, which put the grammar's words
+      together at random and so reach far more broken shapes than the
+      corpora do. Its counts say how many lists the lower slot held: a walk
+      that read every list into the higher slot would pass where it held
+      none.
 
       Part (e) reads the emitted structure rather than the source text, so a
       name is classified by where it is defined. It is the cross-check
@@ -145,6 +159,11 @@ let corpus : case list =
     ; grammar = Nested_grammar.grammar
     ; slots = Emitted_slots.Nested_slots.Slots.slots
     ; seeds = Nested_grammar.good @ Nested_grammar.broken
+    }
+  ; { name = "twins"
+    ; grammar = Twins_grammar.grammar
+    ; slots = Emitted_slots.Twins_slots.Slots.slots
+    ; seeds = Twins_grammar.seeds
     }
   ]
 ;;
@@ -523,6 +542,127 @@ let () =
     corpus
 ;;
 
+(* -- (f) ---------------------------------------------------------------------- *)
+
+let twins_lists = ref 0
+let twins_lower = ref 0
+let twins_inputs = ref 0
+let twins_drawn = 20_000
+
+let rule_name (facts : Core.Facts.t) (k : int) : string =
+  let r = facts.kind_rule.(k) in
+  if r < 0 then "" else Core.Grammar.Name.Rule.to_string facts.rules.(r).name
+;;
+
+(* Which slot each of [Decl]'s argument lists is in, from the walk, against
+   which rule the twin's parse put there. *)
+let check_twins
+      (facts : Core.Facts.t)
+      (plan : Ir.Plan.t)
+      (marked_facts : Core.Facts.t)
+      (marked_plan : Ir.Plan.t)
+      (src : string)
+  : unit
+  =
+  incr twins_inputs;
+  let parse (f : Core.Facts.t) (p : Ir.Plan.t) : Siesta.Syntax.t =
+    Siesta.Syntax.of_root (fst (Interp.run p p.roots.(0) (Lex.run f src)))
+  in
+  let slot_named (name : string) : int =
+    let d =
+      facts.rules.(facts.kind_rule.(Option.get
+                                      (Core.Facts.find_kind
+                                         facts
+                                         (Core.Kind.Name.node "Decl"))
+                                    |> Core.Kind.to_int))
+    in
+    Option.get
+      (Array.find_index
+         (fun (c : Core.Rule.child) ->
+            Core.Grammar.Name.Child.to_string c.child_name = name)
+         d.children)
+  in
+  let higher = slot_named "higher_arguments"
+  and lower = slot_named "lower_arguments" in
+  let rec go (node : Siesta.Syntax.t) (twin : Siesta.Syntax.t) =
+    let children = Siesta.Syntax.children_array node
+    and twins = Siesta.Syntax.children_array twin in
+    let k = Siesta.Syntax.kind node in
+    let named = rule_name facts k
+    and twin_named = rule_name marked_facts (Siesta.Syntax.kind twin) in
+    let as_one (n : string) = if n = "Higher" || n = "Lower" then "Args" else n in
+    if Array.length children <> Array.length twins || named <> as_one twin_named
+    then
+      fail_at
+        "f"
+        "(f) twins %S: the two parses differ at %s and %s"
+        (show src)
+        named
+        twin_named
+    else (
+      if named = "Decl"
+      then (
+        match Emitted_slots.Twins_slots.Slots.slots node with
+        | None -> fail_at "f" "(f) twins %S: no slots for a Decl" (show src)
+        | Some slots ->
+          let slot_of = Array.make (Array.length children) (-1) in
+          Array.iteri
+            (fun slot elems -> List.iter (fun e -> slot_of.(index_of e) <- slot) elems)
+            slots;
+          Array.iteri
+            (fun i elem ->
+               match elem with
+               | Siesta.Syntax.Token _ -> ()
+               | Siesta.Syntax.Node n ->
+                 let filled =
+                   match rule_name marked_facts (Siesta.Syntax.kind n) with
+                   | "Higher" -> Some higher
+                   | "Lower" -> Some lower
+                   | _ -> None
+                 in
+                 (match filled with
+                  | None -> ()
+                  | Some slot ->
+                    incr twins_lists;
+                    if slot = lower then incr twins_lower;
+                    if slot_of.(i) <> slot
+                    then
+                      fail_at
+                        "f"
+                        "(f) twins %S: the parser filled slot %d and the walk read slot \
+                         %d"
+                        (show src)
+                        slot
+                        slot_of.(i)))
+            twins);
+      Array.iteri
+        (fun i elem ->
+           match elem, twins.(i) with
+           | Siesta.Syntax.Node n, Siesta.Syntax.Node m -> go n m
+           | _ -> ())
+        children)
+  in
+  go (parse facts plan) (parse marked_facts marked_plan)
+;;
+
+let () =
+  match
+    ( Core.Facts.of_grammar Twins_grammar.grammar
+    , Core.Facts.of_grammar Twins_grammar.marked )
+  with
+  | Ok facts, Ok marked ->
+    let plan, _ = Plan.Lower.of_facts facts
+    and marked_plan, _ = Plan.Lower.of_facts marked in
+    let rng = Random.State.make [| 0x7715 |] in
+    List.iter
+      (check_twins facts plan marked marked_plan)
+      (Twins_grammar.seeds
+       @ Sweep.inputs facts Twins_grammar.seeds
+       @ drawn "twins" facts
+       @ List.init twins_drawn (fun _ -> Twins_grammar.draw rng))
+  | _ -> Law.fail "(f) the twins grammars do not check"
+;;
+
 let () =
   if not (Hashtbl.mem shown "a")
   then
@@ -547,5 +687,14 @@ let () =
     Law.pass
       "(e) every name the views module defines is a manifest entry, over %d names"
       !names_checked;
+  if !twins_lower = 0 then Law.fail "(f) no input put a list in the lower slot";
+  if not (Hashtbl.mem shown "f")
+  then
+    Law.pass
+      "(f) every argument list is in the slot the parser filled, over %d inputs and %d \
+       lists (%d in the lower slot)"
+      !twins_inputs
+      !twins_lists
+      !twins_lower;
   Law.exit_on_failure ()
 ;;

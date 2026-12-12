@@ -550,8 +550,8 @@ let message (e : t) : string =
       (kinds shared)
   | Ambiguous_same_kind_child { children } ->
     Printf.sprintf
-      "%s share a kind and an earlier one is optional: when it is absent the later \
-       accessor returns the wrong node"
+      "%s share a kind, an earlier one is optional, and no required child stands between \
+       them: where the earlier one is absent, its accessor reads the later one's node"
       (plain (List.map ~f:Grammar.Name.Child.to_string children))
   | Overlapping_single_kinds { a; a_kinds; b; b_kinds } ->
     Printf.sprintf
